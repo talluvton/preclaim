@@ -5,6 +5,10 @@ price). Python checks only that the reported value is a positive amount that
 the user actually wrote, as a complete number, in their latest message. A
 literal match does not prove meaning; when the check fails the user is asked to
 state the amount.
+
+The draft checks are deterministic quality checks of structure and money
+(non-blank sections, the claim amount in the relief, placeholders, sums not
+mentioned by the user). They are not legal verification.
 """
 
 import datetime as dt
@@ -12,6 +16,7 @@ import re
 from decimal import Decimal
 
 from models.chat import AmountNote, CapInfo, InterviewReply
+from models.documents import ClaimDraft, DraftCheck, DraftIssue
 
 # Verified against two official Israeli government sources (confirmed by the
 # project owner on 2026-12-02). Update these constants when the cap changes.
@@ -115,13 +120,92 @@ def check_cap(amount: Decimal | None, ack_amount: Decimal | None = None) -> CapI
     if not info.acknowledged:
         since = f"{CAP_EFFECTIVE_FROM.day}.{CAP_EFFECTIVE_FROM.month}.{CAP_EFFECTIVE_FROM.year}"
         info.notice_he = (
-            f"סכום התביעה שציינת ({format_ils(amount)}) גבוה מתקרת התביעות הקטנות "
+            f"סכום התביעה שצוין ({format_ils(amount)}) גבוה מתקרת התביעות הקטנות "
             f"({format_ils(CAP_AMOUNT)}, בתוקף מיום {since}) ב-{format_ils(info.excess)}. "
-            "באפשרותך לעדכן את סכום התביעה, או להמשיך עם הסכום הנוכחי. "
-            "אם תבחר להמשיך, הטיוטה תסומן באזהרה שהסכום עולה על התקרה. "
-            "הסכום לא ישתנה ללא אישורך."
+            "אפשר לעדכן את סכום התביעה, או להמשיך עם הסכום הנוכחי. "
+            "בהמשך עם הסכום הנוכחי, הטיוטה תסומן באזהרה שהסכום עולה על התקרה. "
+            "הסכום לא ישתנה ללא אישור."
         )
     return info
+
+
+# --- Draft checks ---------------------------------------------------------------
+
+SECTION_TITLES_HE = {
+    "title": "כותרת",
+    "parties": "פרטי הצדדים",
+    "factual_background": "רקע עובדתי",
+    "cause_of_action": "עילת התביעה",
+    "requested_relief": "הסעד המבוקש",
+    "appendices": "רשימת נספחים",
+}
+
+PLACEHOLDER = re.compile(r"\[להשלים:\s*([^\]]*)\]")
+
+# A sum written with a currency marker: "3,200 ₪", "₪3,200", '500 ש"ח', "500 שקלים".
+_MONEY = re.compile(
+    r"₪\s*(?P<before>\d[\d,]*(?:\.\d+)?)"
+    r"|(?P<after>\d[\d,]*(?:\.\d+)?)\s*(?:₪|ש\"ח|ש״ח|שקלים|שקל|ש'ח)"
+)
+
+
+def check_draft(
+    draft: ClaimDraft, amount: Decimal | None, cap: CapInfo, user_messages: list[str]
+) -> DraftCheck:
+    """Deterministic checks of one draft version. Not legal verification."""
+    sections = draft.model_dump()
+    issues: list[DraftIssue] = []
+
+    for key, text in sections.items():
+        if not text.strip():
+            issues.append(_issue(key, "blocking", f'הסעיף "{SECTION_TITLES_HE[key]}" ריק.'))
+
+    missing = [m.strip() for text in sections.values() for m in PLACEHOLDER.findall(text)]
+
+    relief = draft.requested_relief
+    if amount is not None and not is_stated_in(amount, relief):
+        issues.append(
+            _issue(
+                "requested_relief",
+                "blocking",
+                f"הסעד המבוקש אינו כולל את סכום התביעה ({format_ils(amount)}).",
+            )
+        )
+    if amount is None and not PLACEHOLDER.search(relief):
+        issues.append(
+            _issue(
+                "requested_relief",
+                "blocking",
+                "סכום התביעה לא נקבע, ולכן הסעד המבוקש צריך לסמן אותו להשלמה.",
+            )
+        )
+
+    stated = set().union(*(numbers_in_text(text) for text in user_messages))
+    reported: set[tuple[str, Decimal]] = set()
+    for key, text in sections.items():
+        for m in _MONEY.finditer(text):
+            value = Decimal((m["before"] or m["after"]).replace(",", ""))
+            if value != amount and value not in stated and (key, value) not in reported:
+                reported.add((key, value))
+                issues.append(
+                    _issue(
+                        key,
+                        "warning",
+                        f"הסכום {format_ils(value)} לא הוזכר בשיחה. יש לוודא שהוא נכון.",
+                    )
+                )
+
+    return DraftCheck(
+        claim_amount=amount,
+        complete=amount is not None and not missing,
+        missing=missing,
+        over_cap=cap.status == "exceeds" and cap.acknowledged,
+        issues=issues,
+    )
+
+
+def _issue(section: str, severity: str, message: str) -> DraftIssue:
+    return DraftIssue.model_validate({"section": section, "severity": severity, "message": message})
 
 
 def format_ils(amount: Decimal) -> str:

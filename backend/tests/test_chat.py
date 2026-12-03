@@ -147,7 +147,7 @@ def test_llm_errors_become_hebrew_error_responses(client: TestClient, fake_llm: 
     response = client.post("/api/chat", json={"messages": [user("שלום")]})
     assert response.status_code == 503
     assert response.json()["code"] == "llm_unavailable"
-    assert "נסו שוב" in response.json()["message_he"]
+    assert "לנסות שוב" in response.json()["message_he"]
 
 
 def test_missing_api_key_returns_not_configured() -> None:

@@ -62,8 +62,8 @@ backend/
 frontend/src/
   app/                          page.tsx, layout.tsx (lang="he" dir="rtl"), globals.css
   components/                   ChatInterface (state), MessageList, ChatComposer,
-                                CapNotice, CaseSummary; later ClaimEditor,
-                                ClaimPreview, ClaimPdf, DocumentDownload
+                                CapNotice, CaseSummary, ClaimPreview; later
+                                ClaimEditor, ClaimPdf, DocumentDownload
   lib/format.ts                 display formatting (₪ amounts, dates)
   services/api.ts               backend calls
   types/                        chat.ts, documents.ts (mirror the backend models)
@@ -262,8 +262,44 @@ are deferred to M5.
    check against the real backend (CORS, RTL page, over-cap response). Open
    for M5: the backend cap notice addresses the user in the masculine
    singular, unlike the gender-neutral interview messages.
-3. **M3 — Drafting and QA.** Draft and review prompts, document service,
-   deterministic draft checks, `/api/draft` and `/api/validate`.
+3. **M3 — Drafting and QA (complete).** `ClaimDraft` with the six sections
+   as plain Hebrew text (`models/documents.py`); `draft.md` and `review.md`
+   prompts; deterministic draft checks in `core/validation.py` (blank
+   sections, the claim amount in the relief or an amount placeholder, sums
+   with a currency marker that the user never wrote, `[להשלים: …]`
+   placeholders, the acknowledged over-cap label); `services/document_service.py`
+   with the gate (409 with a Hebrew message when the amount is missing for a
+   complete draft or an over-cap amount is not acknowledged), draft, checks
+   and review, at most one repair, then checks and a final review;
+   `POST /api/draft` and `POST /api/validate` (no LLM call; used by M4).
+   The conversation is passed to the draft and review calls as a labelled
+   transcript in one user message. Frontend: "יצירת טיוטה" when the backend
+   reports readiness, otherwise "יצירת טיוטה חלקית" with a confirmation; a
+   "שיחה / טיוטה" tab switch in the main column (desktop and mobile);
+   `ClaimPreview` shows the draft read-only with highlighted placeholders, the
+   not-legal-advice label, the incomplete and over-cap labels, and the
+   quality check results. Verified with the backend tests and Ruff, frontend
+   lint, typecheck and build, and a real-API smoke test with synthetic data:
+   a full air-conditioner draft (~16 s, one review warning, no repair) and an
+   explicitly requested partial draft with an amount placeholder (~20 s).
+   Refinements after the end-to-end review: the draft includes only relief
+   the user requested (no automatic court costs, interest or compensation),
+   presents the cause of action as the claimant's argument, refers to
+   documents as intended appendices ("יצורף כנספח"), never describes the
+   claim as filed, and avoids repeating the facts; the review treats
+   unsupported facts, contradictions, unrequested remedies, statements that
+   documents are attached or the claim is filed, and definitive legal
+   conclusions as blocking. User-facing Hebrew (interview prompt, fixed
+   backend notices, frontend messages) is gender-neutral and addresses one
+   person. The preview has tighter paragraph spacing and more width, the
+   summary shows "טיוטה נוצרה", a clean check shows "בדיקת האיכות לא זיהתה
+   בעיות", and a draft is marked as not current once the conversation
+   continues. Smoke test after the refinements: the air-conditioner draft
+   used the single repair (~31 s) and met these rules. Notes for M5: the
+   cause of action still partly restates the facts (raised as a review
+   warning); a defendant business number the user does not know is marked as
+   a placeholder, so such drafts are labelled partial; the review prompt and
+   the repair path need live evals.
 4. **M4 — Editor and export.** `ClaimEditor` and `ClaimPreview`, PDF
    verification, `ClaimPdf` and `DocumentDownload` (or the print fallback).
 5. **M5 — Evaluation and polish.** Tests for the drafting and export

@@ -26,14 +26,14 @@ PROMPTS_DIR = Path(__file__).parents[1] / "prompts"
 # Appended to the reply when the amount could not be recorded, so the user is
 # always asked to state it explicitly, whatever the model wrote.
 CLARIFY_AMOUNT_HE = (
-    "לא הצלחתי לרשום את סכום התביעה. אנא כתבו את הסכום שאתם תובעים במספרים, למשל: 3,200 ₪."
+    "לא הצלחתי לרשום את סכום התביעה. יש לציין את הסכום הנתבע במספרים, למשל: 3,200 ₪."
 )
 
 _ERRORS: dict[str, tuple[int, str]] = {
     "llm_not_configured": (503, "השירות אינו מוגדר כרגע. יש להגדיר מפתח גישה למודל השפה."),
-    "llm_unavailable": (503, "לא ניתן להתחבר לשירות כרגע. נסו שוב בעוד מספר רגעים."),
-    "llm_rate_limited": (429, "השירות עמוס כרגע. נסו שוב בעוד מספר רגעים."),
-    "llm_bad_response": (502, "התקבלה תשובה לא תקינה מהשירות. נסו לשלוח את ההודעה שוב."),
+    "llm_unavailable": (503, "לא ניתן להתחבר לשירות כרגע. אפשר לנסות שוב בעוד מספר רגעים."),
+    "llm_rate_limited": (429, "השירות עמוס כרגע. אפשר לנסות שוב בעוד מספר רגעים."),
+    "llm_bad_response": (502, "התקבלה תשובה לא תקינה מהשירות. אפשר לנסות שוב."),
 }
 
 T = TypeVar("T", bound=BaseModel)

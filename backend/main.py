@@ -11,13 +11,16 @@ from fastapi.responses import JSONResponse
 
 from core.config import Settings, load_settings
 from routes.chat import router as chat_router
+from routes.documents import router as documents_router
 from services.ai_service import LLM, AnthropicLLM, LLMError
+from services.document_service import DraftGateError
 
 logger = logging.getLogger(__name__)
 
 
-async def _llm_error_handler(_: Request, error: Exception) -> JSONResponse:
-    assert isinstance(error, LLMError)
+async def _error_handler(_: Request, error: Exception) -> JSONResponse:
+    """Expected errors with a code and a Hebrew message for the user."""
+    assert isinstance(error, LLMError | DraftGateError)
     return JSONResponse(
         status_code=error.status_code,
         content={"code": error.code, "message_he": error.message_he},
@@ -42,8 +45,10 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None) -> Fast
         allow_methods=["GET", "POST"],
         allow_headers=["Content-Type"],
     )
-    app.add_exception_handler(LLMError, _llm_error_handler)
+    app.add_exception_handler(LLMError, _error_handler)
+    app.add_exception_handler(DraftGateError, _error_handler)
     app.include_router(chat_router)
+    app.include_router(documents_router)
 
     if llm is None:
         logger.error("ANTHROPIC_API_KEY is not set; LLM features will be unavailable.")
