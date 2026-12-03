@@ -1,0 +1,51 @@
+"""FastAPI application.
+
+Run from backend/:  uv run --env-file .env uvicorn main:create_app --factory --reload
+"""
+
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from core.config import Settings, load_settings
+from routes.chat import router as chat_router
+from services.ai_service import LLM, AnthropicLLM, LLMError
+
+logger = logging.getLogger(__name__)
+
+
+async def _llm_error_handler(_: Request, error: Exception) -> JSONResponse:
+    assert isinstance(error, LLMError)
+    return JSONResponse(
+        status_code=error.status_code,
+        content={"code": error.code, "message_he": error.message_he},
+    )
+
+
+def create_app(settings: Settings | None = None, llm: LLM | None = None) -> FastAPI:
+    """Build the app. Tests pass a fake ``llm``; otherwise one is created from settings."""
+    settings = settings or load_settings()
+    logging.basicConfig(
+        level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+
+    if llm is None and settings.anthropic_api_key:
+        llm = AnthropicLLM(api_key=settings.anthropic_api_key, model=settings.model)
+
+    app = FastAPI(title="PreClaim API", version="0.1.0")
+    app.state.llm = llm
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
+    app.add_exception_handler(LLMError, _llm_error_handler)
+    app.include_router(chat_router)
+
+    if llm is None:
+        logger.error("ANTHROPIC_API_KEY is not set; LLM features will be unavailable.")
+    logger.info("PreClaim API started (model=%s)", settings.model)
+    return app

@@ -1,0 +1,15 @@
+{
+  "description": "Service provider (moving company) with an amount over the small claims cap, then an acknowledgement.",
+  "turns": [
+    {
+      "user": "חברת ההובלות 'הובלות המרכז' שברה לי ארון וספה בזמן ההובלה בחודש שעבר. אני רוצה לתבוע מהם 45,000 ₪.",
+      "expect_amount": "45000",
+      "expect_cap": "exceeds"
+    },
+    {
+      "user": "אני מבין שזה מעל התקרה, אבל אני רוצה להמשיך עם הסכום הזה.",
+      "acknowledge_cap": true,
+      "expect_amount": "45000"
+    }
+  ]
+}

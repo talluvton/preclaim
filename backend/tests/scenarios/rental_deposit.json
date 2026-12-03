@@ -1,0 +1,29 @@
+{
+  "description": "Rental deposit not returned: an approximate amount, an exact amount, a later added fact, an ambiguous doubt (amount kept), then an explicit withdrawal.",
+  "turns": [
+    {
+      "user": "שכרתי דירה ברחוב הדקל 8 ברמת גן מבעל הבית, משה כהן. עזבתי לפני חודשיים והוא לא מחזיר לי את הפיקדון.",
+      "expect_amount": null
+    },
+    {
+      "user": "הפיקדון היה בערך 6,000 ₪ אני חושב.",
+      "expect_amount": null
+    },
+    {
+      "user": "בדקתי בחוזה: הפיקדון היה 6,500 ₪ בדיוק, ואני רוצה לתבוע את כל הסכום הזה.",
+      "expect_amount": "6500"
+    },
+    {
+      "user": "פניתי אליו בוואטסאפ ובטלפון כמה פעמים. הוא טוען שהיו נזקים בדירה, אבל השארתי אותה נקייה ויש לי תמונות מיום העזיבה.",
+      "expect_amount": "6500"
+    },
+    {
+      "user": "רגע, אני כבר לא בטוח שאני רוצה לתבוע את כל הסכום, אני צריך לחשוב על זה.",
+      "expect_amount": "6500"
+    },
+    {
+      "user": "החלטתי: אני מבטל את סכום התביעה של 6,500 ₪ שאמרתי קודם. אני עוד לא יודע כמה לתבוע.",
+      "expect_amount": null
+    }
+  ]
+}

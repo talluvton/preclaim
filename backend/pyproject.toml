@@ -1,0 +1,31 @@
+[project]
+name = "preclaim-backend"
+version = "0.1.0"
+description = "PreClaim backend: Hebrew interview agent for Israeli small claims drafts"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.16.0",
+    "fastapi>=0.165.0",
+    "pydantic>=2.14.4",
+    "uvicorn>=0.55.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["live: tests that call the real Anthropic API (opt-in)"]
+addopts = "-m 'not live'"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.17.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
