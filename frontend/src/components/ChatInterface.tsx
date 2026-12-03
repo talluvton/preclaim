@@ -6,10 +6,25 @@ import { CapNotice } from "@/components/CapNotice";
 import { CaseSummary } from "@/components/CaseSummary";
 import { ChatComposer } from "@/components/ChatComposer";
 import { ClaimPreview } from "@/components/ClaimPreview";
+import { DraftView } from "@/components/DraftView";
 import { MessageList } from "@/components/MessageList";
-import { ApiError, generateDraft, sendChat } from "@/services/api";
+import { ApiError, generateDraft, reviewDraft, sendChat, validateDraft } from "@/services/api";
 import type { CapInfo, ChatMessage } from "@/types/chat";
-import type { DraftResponse } from "@/types/documents";
+import type {
+  ClaimDraft,
+  DraftCheck,
+  DraftIssue,
+  DraftResponse,
+  SectionKey,
+} from "@/types/documents";
+
+/** AI review findings for the current text, and the conversation length they reviewed. */
+interface AiReview {
+  issues: DraftIssue[];
+  messageCount: number;
+}
+
+const UNEXPECTED_ERROR = "אירעה שגיאה בלתי צפויה. אפשר לנסות שוב.";
 
 /**
  * The interview workspace. Holds the conversation, the monetary state and the draft
@@ -24,17 +39,53 @@ export function ChatInterface() {
   const [input, setInput] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<DraftResponse | null>(null);
+  const [draft, setDraft] = useState<DraftResponse | null>(null); // as generated and reviewed
+  const [claim, setClaim] = useState<ClaimDraft | null>(null); // latest text, with edits
+  // Check and review results for `claim`, with the conversation length they checked;
+  // null once the text is edited.
+  const [check, setCheck] = useState<{ result: DraftCheck; messageCount: number } | null>(null);
+  const [aiReview, setAiReview] = useState<AiReview | null>(null);
+  // A failed quality check of `claim`, with the conversation length it tried to check.
+  const [checkError, setCheckError] = useState<{ message: string; messageCount: number } | null>(
+    null,
+  );
+  const [edited, setEdited] = useState(false);
   const [draftMessageCount, setDraftMessageCount] = useState(0); // conversation length it reflects
   const [drafting, setDrafting] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [view, setView] = useState<"chat" | "draft">("chat");
   const pendingRef = useRef(false); // blocks a second request before React re-renders
+  const checkingRef = useRef(false); // blocks a second quality check request
+  const editVersion = useRef(0); // discards results for text that changed meanwhile
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const capAcknowledged = cap?.status === "exceeds" && capAckAmount === claimAmount;
   const showCapNotice = cap?.status === "exceeds" && !capAcknowledged && cap.notice_he;
   // The conversation continued after the draft was created.
   const draftOutdated = draft !== null && messages.length > draftMessageCount;
+  // Results count only for the conversation they checked (edits clear them; see editSection).
+  // A result that arrives after the conversation changed is therefore never current.
+  const currentCheck = check && check.messageCount === messages.length ? check.result : null;
+  const currentReview = aiReview && aiReview.messageCount === messages.length ? aiReview : null;
+  const currentCheckError =
+    checkError && checkError.messageCount === messages.length ? checkError.message : null;
+
+  // Warning labels carried into the exports (no internal check details).
+  const labels: string[] = [];
+  if (draft) {
+    const blocking = (issues: DraftIssue[] = []) =>
+      issues.some((issue) => issue.severity === "blocking");
+    const unresolved = blocking(currentCheck?.issues) || blocking(currentReview?.issues);
+    if (!currentCheck || !currentReview) {
+      labels.push("בדיקות האיכות לא הורצו במלואן על הגרסה הנוכחית של הטיוטה.");
+    }
+    if (currentCheck && !currentCheck.complete) {
+      labels.push("טיוטה חלקית: יש להשלים את הפרטים המסומנים.");
+    }
+    if (unresolved) labels.push("בבדיקת האיכות נמצאו נושאים שלא נפתרו.");
+    if (draft.check.over_cap) labels.push("סכום התביעה עולה על תקרת התביעות הקטנות.");
+    if (draftOutdated) labels.push("ייתכן שהטיוטה אינה משקפת את עדכוני השיחה האחרונים.");
+  }
 
   async function send() {
     const text = input.trim();
@@ -65,7 +116,7 @@ export function ChatInterface() {
       // already typed something new while the request was in flight.
       setMessages(previous);
       setInput((current) => (current.trim() ? current : text));
-      setError(err instanceof ApiError ? err.message : "אירעה שגיאה בלתי צפויה. אפשר לנסות שוב.");
+      setError(err instanceof ApiError ? err.message : UNEXPECTED_ERROR);
     } finally {
       pendingRef.current = false;
       setPending(false);
@@ -75,28 +126,91 @@ export function ChatInterface() {
 
   async function createDraft(incomplete: boolean) {
     if (pendingRef.current || messages.length === 0) return;
+    if (edited && !window.confirm("יצירת טיוטה חדשה תחליף את השינויים שבוצעו בטיוטה. להמשיך?")) {
+      return;
+    }
     pendingRef.current = true;
     setError(null);
     setDrafting(true);
     setView("draft");
 
     try {
-      setDraft(
-        await generateDraft({
-          messages,
-          claim_amount: claimAmount,
-          cap_ack_amount: capAckAmount,
-          incomplete,
-        }),
-      );
+      const result = await generateDraft({
+        messages,
+        claim_amount: claimAmount,
+        cap_ack_amount: capAckAmount,
+        incomplete,
+      });
+      editVersion.current += 1;
+      setDraft(result);
+      setClaim(result.draft);
+      setCheck({ result: result.check, messageCount: messages.length });
+      setAiReview({ issues: result.review_issues, messageCount: messages.length });
+      setCheckError(null);
+      setEdited(false);
       setDraftMessageCount(messages.length);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "אירעה שגיאה בלתי צפויה. אפשר לנסות שוב.");
+      setError(err instanceof ApiError ? err.message : UNEXPECTED_ERROR);
       if (!draft) setView("chat");
     } finally {
       pendingRef.current = false;
       setDrafting(false);
     }
+  }
+
+  function editSection(key: SectionKey, value: string) {
+    if (!claim) return;
+    editVersion.current += 1;
+    setClaim({ ...claim, [key]: value });
+    setEdited(true);
+    setCheck(null); // earlier results do not apply to the new text
+    setAiReview(null);
+    setCheckError(null);
+  }
+
+  /**
+   * "בדיקת איכות הטיוטה": the deterministic checks and one AI review of the current text,
+   * only at the user's request. The draft itself is never changed.
+   */
+  async function runQualityCheck() {
+    if (!claim || checkingRef.current) return;
+    checkingRef.current = true;
+    const version = editVersion.current;
+    const messageCount = messages.length;
+    const request = {
+      messages,
+      claim_amount: claimAmount,
+      cap_ack_amount: capAckAmount,
+      incomplete: false,
+      draft: claim,
+      edited,
+    };
+    setChecking(true);
+    setError(null);
+    // A failed request must not leave an earlier result looking like this run's result.
+    setCheck(null);
+    setAiReview(null);
+    setCheckError(null);
+
+    const [validation, review] = await Promise.allSettled([
+      validateDraft(request),
+      reviewDraft(request),
+    ]);
+    // Results for text that changed meanwhile are dropped; results for a conversation that
+    // changed meanwhile keep their message count and are therefore never shown as current.
+    if (version === editVersion.current) {
+      if (validation.status === "fulfilled") setCheck({ result: validation.value, messageCount });
+      if (review.status === "fulfilled") {
+        setAiReview({ issues: review.value.issues, messageCount });
+      }
+      const failed = [validation, review].find((outcome) => outcome.status === "rejected");
+      if (failed) {
+        const reason = failed.reason instanceof ApiError ? failed.reason.message : UNEXPECTED_ERROR;
+        setCheckError({ message: reason, messageCount });
+      }
+    }
+    checkingRef.current = false;
+    setChecking(false);
   }
 
   function reset() {
@@ -107,7 +221,13 @@ export function ChatInterface() {
     setCapAckAmount(null);
     setCap(null);
     setReady(false);
+    editVersion.current += 1;
     setDraft(null);
+    setClaim(null);
+    setCheck(null);
+    setAiReview(null);
+    setCheckError(null);
+    setEdited(false);
     setView("chat");
     clearInput();
     setError(null);
@@ -121,8 +241,15 @@ export function ChatInterface() {
   }
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-7xl flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-6 lg:p-6">
-      <div className="lg:order-2">
+    <div className="mx-auto flex h-full w-full max-w-7xl flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-6 lg:p-6 print:block print:h-auto print:p-0">
+      {/* The printed document (PDF export): only the statement of claim and its warnings. */}
+      {claim && (
+        <div className="hidden print:block">
+          <ClaimPreview claim={claim} labels={labels} />
+        </div>
+      )}
+
+      <div className="lg:order-2 print:hidden">
         <CaseSummary
           claimAmount={claimAmount}
           cap={cap}
@@ -139,7 +266,7 @@ export function ChatInterface() {
 
       <section
         aria-label="סביבת עבודה"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 lg:order-1 lg:rounded-xl lg:border lg:border-slate-200 lg:shadow-sm"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 lg:order-1 lg:rounded-xl lg:border lg:border-slate-200 lg:shadow-sm print:hidden"
       >
         {(draft || drafting) && (
           <div role="tablist" className="flex shrink-0 gap-1 border-b border-slate-200 bg-white px-4 sm:px-6">
@@ -169,7 +296,19 @@ export function ChatInterface() {
         )}
 
         {view === "draft" ? (
-          <ClaimPreview result={draft} drafting={drafting} outdated={draftOutdated} />
+          <DraftView
+            result={draft}
+            claim={claim}
+            check={currentCheck}
+            reviewIssues={currentReview?.issues ?? null}
+            checkError={currentCheckError}
+            outdated={draftOutdated}
+            labels={labels}
+            drafting={drafting}
+            checking={checking}
+            onChange={editSection}
+            onQualityCheck={runQualityCheck}
+          />
         ) : (
           <MessageList messages={messages} pending={pending} />
         )}

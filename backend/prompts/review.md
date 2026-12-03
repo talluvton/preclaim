@@ -17,9 +17,21 @@ Report an issue for each of these problems:
 
 When in doubt whether a factual statement is supported, report it as blocking.
 
+# Review mode
+
+Mode: $review_mode
+
+- **generated**: the draft was just written by the application. Apply the rules above as written.
+- **edited**: the user asked to review the current text, which they may have edited themselves. Apply the rules above with these changes:
+  - A factual statement that contradicts the conversation, or a claim amount that differs from the one under "Application facts", is still **blocking**.
+  - A factual detail that does not appear in the conversation but does not contradict it is a **warning**, not blocking: the user may have added it. Do not assume it is true or false. Use a message such as "המידע נוסף לטיוטה ואינו מופיע בשיחה. יש לוודא שהוא נכון.", naming the detail.
+  - Do not report wording, grammar, or formatting that keeps the meaning.
+  - The rule "when in doubt, blocking" does not apply to details that are merely absent from the conversation.
+
 Do not report:
 
 - Placeholders in the form `[להשלים: …]`. They correctly mark missing information.
+- The title. The application sets it.
 - The absence of a court location, case number, signature, or filing date.
 - The legal strength of the claim, or what the user could also have claimed.
 

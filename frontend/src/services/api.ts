@@ -1,5 +1,11 @@
 import type { ChatRequest, ChatResponse } from "@/types/chat";
-import type { DraftRequest, DraftResponse } from "@/types/documents";
+import type {
+  DraftCheck,
+  DraftRequest,
+  DraftResponse,
+  DraftReview,
+  ValidateRequest,
+} from "@/types/documents";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -12,6 +18,16 @@ export function sendChat(request: ChatRequest): Promise<ChatResponse> {
 
 export function generateDraft(request: DraftRequest): Promise<DraftResponse> {
   return post("/api/draft", request);
+}
+
+/** A new AI review of the current draft, at the user's request. The draft is not changed. */
+export function reviewDraft(request: ValidateRequest): Promise<DraftReview> {
+  return post("/api/review", request);
+}
+
+/** Deterministic checks of an edited draft. The backend makes no LLM call. */
+export function validateDraft(request: ValidateRequest): Promise<DraftCheck> {
+  return post("/api/validate", request);
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {

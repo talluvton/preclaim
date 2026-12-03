@@ -35,9 +35,10 @@ Browser (Next.js, RTL; React state: conversation, claim amount, draft)
 FastAPI (stateless)
    POST /api/chat      interview turn: one LLM call + amount and cap rules
    POST /api/draft     draft → checks → review → (≤1 repair → checks → final review)
+   POST /api/review    one AI review of the user's current draft, on request only
    POST /api/validate  deterministic Python checks only; no Anthropic API call
    ▼
-Anthropic Messages API (structured outputs; used by /api/chat and /api/draft)
+Anthropic Messages API (structured outputs; used by /api/chat, /api/draft, /api/review)
 
 Export (Markdown, PDF) runs entirely in the browser.
 ```
@@ -62,9 +63,10 @@ backend/
 frontend/src/
   app/                          page.tsx, layout.tsx (lang="he" dir="rtl"), globals.css
   components/                   ChatInterface (state), MessageList, ChatComposer,
-                                CapNotice, CaseSummary, ClaimPreview; later
-                                ClaimEditor, ClaimPdf, DocumentDownload
+                                CapNotice, CaseSummary, DraftView, DraftStatus,
+                                ClaimEditor, ClaimPreview, DocumentDownload
   lib/format.ts                 display formatting (₪ amounts, dates)
+  lib/markdown.ts               Markdown export and file download
   services/api.ts               backend calls
   types/                        chat.ts, documents.ts (mirror the backend models)
 ```
@@ -111,6 +113,10 @@ history is the case.
   question. Adapt to the dispute. No legal advice.
 - The latest explicit statement wins; an unclear contradiction gets a short
   clarifying question.
+- When the total combines several damages, expenses or compensation
+  components, ask once how it is composed; a single refund or payment needs
+  no breakdown. An unavailable breakdown is accepted and noted as missing;
+  individual amounts are never suggested.
 - Aim to collect all relevant information before drafting. When ready,
   summarise the key facts, including the claim amount, and ask whether to
   create the draft.
@@ -166,7 +172,11 @@ legal verification and never guarantee legal correctness.
 
 - **Deterministic checks (Python):** six non-blank sections; the relief
   section states the recorded claim amount and no other total; other
-  monetary amounts not found in the user's messages are warnings;
+  monetary amounts not stated literally in the user's messages are
+  non-blocking warnings ("not stated explicitly; verify it matches the
+  conversation"), because an amount can be confirmed indirectly (for
+  example a split of the total the interviewer proposed); judging that is
+  left to the AI review;
   placeholders mark the draft incomplete; an acknowledged over-cap amount is
   labelled. Dates, other numbers and references are left to the reviewer.
 - **AI quality review (LLM):** unsupported or invented facts,
@@ -179,7 +189,19 @@ edits the draft, both its previous quality review and its deterministic
 check results are invalidated until the relevant checks are rerun. The
 deterministic checks can be rerun on the edited draft, with the
 conversation, through `POST /api/validate`, which does not call the
-Anthropic API.
+Anthropic API, and `POST /api/review` runs one new AI review of the current
+draft (the same review prompt and output model, the full conversation, and
+the validated amount and cap). The review prompt takes a `review_mode`:
+`generated` during drafting and repair, and for a requested review of an
+unedited draft (unsupported facts are blocking), and `edited` for a
+requested review of a draft the user changed, signalled by the request's
+`edited` flag (default false) (contradictions with the conversation or the
+claim amount stay blocking; details absent from the conversation are
+warnings asking the user to verify them; meaning-preserving wording changes
+are not reported). The single "בדיקת איכות הטיוטה" action calls
+both, only at the user's explicit request; it returns findings only and
+never repairs or changes the draft. Results also stop counting once the
+conversation continues.
 
 **UI terminology:** present results as quality checks of the draft (for
 example "בדיקת איכות הטיוטה", "נמצאו נושאים לבדיקה"), never as legal approval
@@ -198,16 +220,15 @@ legal advice.
 
 - RTL layout with a Hebrew font. `ChatInterface` shows the conversation, the
   recorded claim amount, and the cap notice with its options. `ClaimEditor`
-  edits the six sections and shows check results and draft status;
-  `ClaimPreview` renders the formatted draft. "תביעה חדשה" clears all state;
+  edits the six sections, `DraftStatus` shows check results and draft
+  status, and `ClaimPreview` renders the formatted draft. "תביעה חדשה" clears all state;
   nothing is persisted.
 - Export runs in the browser and always uses the latest edits. Markdown and
   PDF include the incomplete, unresolved-issues and over-cap labels.
-- PDF: `@react-pdf/renderer` with a single template and a registered Hebrew
-  font, subject to verification of Hebrew glyphs, bidirectional text, mixed
-  Hebrew with numbers and ₪, paragraph wrapping, and multi-page output. If it
-  cannot render Hebrew reliably, fall back to browser printing of
-  `ClaimPreview` with print styles.
+- PDF: browser printing ("Save as PDF") of `ClaimPreview` with print styles.
+  `@react-pdf/renderer` was not used: it has no reliable bidirectional text
+  support for Hebrew without manual string processing, while the browser's
+  own layout engine renders RTL, mixed text and page breaks correctly.
 
 ## 10. Testing and evaluation
 
@@ -300,8 +321,63 @@ are deferred to M5.
    warning); a defendant business number the user does not know is marked as
    a placeholder, so such drafts are labelled partial; the review prompt and
    the repair path need live evals.
-4. **M4 — Editor and export.** `ClaimEditor` and `ClaimPreview`, PDF
-   verification, `ClaimPdf` and `DocumentDownload` (or the print fallback).
+4. **M4 — Editor and export (complete).** The draft tab (`DraftView`) has a
+   "תצוגה מקדימה / עריכת הטיוטה" switch: `ClaimEditor` is one plain text
+   field per section in the fixed order; `ClaimPreview` is the formatted
+   document. The latest text lives in React state next to the generated
+   result. Any edit clears the deterministic check results and marks the AI
+   review; the checks are re-run on request (see the refinements below), and
+   results for text that changed in the meantime are discarded. Regenerating an edited
+   draft asks for confirmation. `DocumentDownload` exports the latest text:
+   Markdown (`lib/markdown.ts`, UTF-8 with BOM, line breaks kept) and PDF
+   via the browser's print dialog (print styles show only the document,
+   A4, 2 cm margins). Both carry short warning labels when relevant
+   (partial, unresolved issues, edited and not rechecked, over the cap, not
+   current), and nothing else from the application. Verified with the
+   backend tests and Ruff, frontend lint, typecheck and build, and a
+   scripted headless-Chrome run of the built app (mocked chat and draft
+   responses, real `/api/validate`): an edit invalidated the checks, the
+   re-run checks applied to the edited text, and the edit appeared in both
+   the downloaded Markdown and the printed PDF. Visual inspection of the PDF
+   confirmed correct Hebrew order, punctuation, numbered paragraphs, ₪
+   amounts, mixed Hebrew and English, wrapping and a page break. Note for
+   M5: the browser adds its own header and footer unless the user turns them
+   off in the print dialog.
+   Refinements: one "בדיקת איכות הטיוטה" button runs `POST /api/validate`
+   and `POST /api/review` (`review_draft` in `services/document_service.py`)
+   in parallel on the latest edited text, without regenerating or changing
+   it. The two checks stay separate internally, but `DraftStatus` presents
+   them as one compact "בדיקת איכות הטיוטה" panel, with the button inside it,
+   one combined list of findings (important issues first, then items to
+   review) and no implementation terms. Its states are: in progress, failed
+   (with the Hebrew reason), not yet run on the current version, issues to
+   address, items for attention, and no problems found, which appears only
+   when both checks completed for the current text and conversation. One
+   request at a time; starting a check clears earlier results; results are
+   dropped if the text changed while the request was pending, and results
+   and failures count only for the conversation length they checked, so
+   later edits or conversation turns invalidate them. If one call fails, the
+   other's findings are still listed, but the panel shows the check as not
+   completed. The same panel also holds the over-cap notice and the
+   "פרטים להשלמה" list, so the draft screen has one overall status (the
+   interview's cap notice and acknowledgement, the summary sidebar and the
+   stale-draft notice are unchanged). Its colour reflects the whole draft:
+   red for blocking findings or a failed check; neutral while running or not
+   yet run on the current version (the over-cap notice stays visible);
+   amber for missing details, warnings, or an acknowledged over-cap amount;
+   green only when both checks completed with none of these. The legal
+   disclaimer is one line under the panel. The export label "בדיקות האיכות לא הורצו במלואן
+   על הגרסה הנוכחית" appears while either result is not current, and
+   "unresolved issues" reflects the current results of both. The title
+   section is fixed ("כתב תביעה" / "בבית משפט לתביעות קטנות"): `ClaimDraft`
+   overrides whatever title the model or client sends, the editor shows it
+   without a text field, and the preview and both exports render the fixed
+   constant. The unmentioned-amount warning now says the amount was not
+   stated explicitly in the user's messages.
+   Final manual verification passed: meaning-preserving edits, new factual
+   details reported as non-blocking warnings, contradictions reported as
+   blocking, the unified draft quality status, and claim amount changes
+   with export.
 5. **M5 — Evaluation and polish.** Tests for the drafting and export
    safeguards, the live interview and drafting evals with transcript review,
    prompt tuning, a final code review, an RTL pass, and a README with

@@ -13,6 +13,9 @@ export interface ClaimDraft {
 
 export type SectionKey = keyof ClaimDraft;
 
+/** The fixed title of the only document type (also enforced by the backend). */
+export const DOCUMENT_TITLE = "כתב תביעה\nבבית משפט לתביעות קטנות";
+
 /** The six sections in their fixed order, with their Hebrew headings. */
 export const SECTIONS: { key: SectionKey; title: string }[] = [
   { key: "title", title: "כותרת" },
@@ -42,6 +45,15 @@ export interface DraftRequest {
   claim_amount: string | null;
   cap_ack_amount: string | null;
   incomplete: boolean;
+}
+
+export interface DraftReview {
+  issues: DraftIssue[];
+}
+
+export interface ValidateRequest extends DraftRequest {
+  draft: ClaimDraft;
+  edited?: boolean; // the user changed the generated text (selects the review mode)
 }
 
 export interface DraftResponse {

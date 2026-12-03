@@ -53,7 +53,7 @@ def generate_draft(llm: LLM, request: DraftRequest) -> DraftResponse:
     context = draft_context(amount, cap, request.incomplete)
     conversation = _conversation(request.messages)
     draft_system = load_prompt("draft", draft_context=context)
-    review_system = load_prompt("review", draft_context=context)
+    review_system = load_prompt("review", draft_context=context, review_mode="generated")
 
     draft = llm.parse(draft_system, [_input(conversation)], ClaimDraft)
     check = check_draft(draft, amount, cap, user_messages)
@@ -83,6 +83,32 @@ def generate_draft(llm: LLM, request: DraftRequest) -> DraftResponse:
     return DraftResponse(
         draft=draft, check=check, review_issues=review.issues, passed=passed, repaired=repaired
     )
+
+
+def review_draft(llm: LLM, request: ValidateRequest) -> DraftReview:
+    """A new AI review of the user's current (edited) draft, at the user's explicit request.
+
+    One review call with the existing review prompt. For an edited draft it uses the
+    "edited" mode (details the user may have added are warnings to verify, contradictions
+    stay blocking); an unedited draft gets the strict "generated" mode. The draft is never
+    repaired or changed here.
+    """
+    user_messages = [m.content for m in request.messages if m.role == "user"]
+    amount = validated_amount(request.claim_amount, user_messages)
+    cap = check_cap(amount, request.cap_ack_amount)
+    context = draft_context(amount, cap, request.incomplete)
+    mode = "edited" if request.edited else "generated"
+    system = load_prompt("review", draft_context=context, review_mode=mode)
+    review = llm.parse(
+        system, [_input(_conversation(request.messages), request.draft)], DraftReview
+    )
+    logger.info(
+        "Review: messages=%d issues=%d blocking=%s",
+        len(request.messages),
+        len(review.issues),
+        _has_blocking(review.issues),
+    )
+    return review
 
 
 def validate_draft(request: ValidateRequest) -> DraftCheck:

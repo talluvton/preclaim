@@ -4,6 +4,24 @@
   --font-sans: var(--font-heebo), system-ui, sans-serif;
 }
 
+/* PDF export uses the browser's print dialog; only the document is printed. */
+@media print {
+  @page {
+    size: A4;
+    margin: 2cm;
+  }
+  html,
+  body {
+    height: auto;
+    background: white;
+  }
+  p,
+  li {
+    orphans: 3;
+    widows: 3;
+  }
+}
+
 @theme {
   /* PreClaim brand: dark navy */
   --color-navy-700: #1f3a68;

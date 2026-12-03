@@ -14,7 +14,7 @@ $draft_context
 
 Return exactly these six sections, as plain text (no Markdown symbols such as `#` or `**`). Use numbered paragraphs ("1.", "2.") where the section has several points.
 
-1. `title`: the document heading, for example "כתב תביעה" and the court: "בבית משפט לתביעות קטנות". Do not invent a court location, a case number, or a filing date.
+1. `title`: always exactly "כתב תביעה" and, on the next line, "בבית משפט לתביעות קטנות". The application sets this title; do not add a court location, a case number, or a filing date.
 2. `parties`: the claimant (התובע/ת) with full name, ID number, and address, and the defendant (הנתבע/ת) with full name or business name, company or business number if known, and address. Each party on its own lines.
 3. `factual_background`: what happened, in chronological order, in clear numbered paragraphs: the transaction or agreement, the dates as the user gave them, the problem, the attempts to resolve it and the defendant's response. Refer to documents the user said they have as intended appendices (for example "(יצורף כנספח 1)").
 4. `cause_of_action`: the claimant's argument for why the defendant is responsible, in plain professional Hebrew (for example "התובע/ת טוען/ת כי..."). Present it as the claimant's position, not as a legal conclusion or a certainty that the claimant is entitled to the relief. Rely on the facts already set out without retelling them. Do not cite laws, regulations, or court rulings unless the user named them.

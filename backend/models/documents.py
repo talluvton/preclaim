@@ -6,11 +6,14 @@ There is one document structure for every dispute: the six fixed sections.
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from models.chat import MAX_MESSAGES, Amount, ChatMessage, NonBlank
 
 MAX_SECTION_CHARS = 20000
+
+# The application supports one document type; its title is fixed, not generated or edited.
+DOCUMENT_TITLE = "כתב תביעה\nבבית משפט לתביעות קטנות"
 
 Section = Literal[
     "title",
@@ -28,12 +31,20 @@ class ClaimDraft(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    title: str = Field(max_length=MAX_SECTION_CHARS, description="כותרת")
+    title: str = Field(
+        max_length=MAX_SECTION_CHARS, description=f"כותרת. תמיד בדיוק: {DOCUMENT_TITLE}"
+    )
     parties: str = Field(max_length=MAX_SECTION_CHARS, description="פרטי הצדדים")
     factual_background: str = Field(max_length=MAX_SECTION_CHARS, description="רקע עובדתי")
     cause_of_action: str = Field(max_length=MAX_SECTION_CHARS, description="עילת התביעה")
     requested_relief: str = Field(max_length=MAX_SECTION_CHARS, description="הסעד המבוקש")
     appendices: str = Field(max_length=MAX_SECTION_CHARS, description="רשימת נספחים")
+
+    @field_validator("title")
+    @classmethod
+    def _fixed_title(cls, _: str) -> str:
+        """Whatever the model or the client sends, the title is the application's."""
+        return DOCUMENT_TITLE
 
 
 class DraftIssue(BaseModel):
@@ -74,6 +85,8 @@ class DraftRequest(BaseModel):
 
 class ValidateRequest(DraftRequest):
     draft: ClaimDraft
+    # The user changed the generated text; /api/review then uses the review's "edited" mode.
+    edited: bool = False
 
 
 class DraftCheck(BaseModel):
