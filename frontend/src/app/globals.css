@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-heebo), system-ui, sans-serif;
+}
+
+@theme {
+  /* PreClaim brand: dark navy */
+  --color-navy-700: #1f3a68;
+  --color-navy-800: #142b52;
+  --color-navy-900: #0c1d3b;
+}

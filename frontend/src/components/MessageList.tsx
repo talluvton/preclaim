@@ -1,0 +1,72 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+
+import type { ChatMessage } from "@/types/chat";
+
+const WELCOME =
+  "שלום! כאן אפשר להכין טיוטת כתב תביעה לבית משפט לתביעות קטנות.\n\n" +
+  "כדי להתחיל, אשמח לשמוע מה קרה, מול מי התעוררה המחלוקת ומה נעשה עד כה כדי לפתור אותה.\n\n" +
+  "במהלך השיחה אשאל מספר שאלות ממוקדות, כדי לאסוף את המידע הדרוש להכנת כתב התביעה.";
+
+interface Props {
+  messages: ChatMessage[];
+  pending: boolean;
+}
+
+export function MessageList({ messages, pending }: Props) {
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  }, [messages, pending]);
+
+  return (
+    <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6" aria-live="polite">
+      <ol className="mx-auto flex max-w-3xl flex-col gap-4">
+        {/* The welcome message is shown only; the conversation sent to the backend starts with the user. */}
+        <Bubble role="assistant" content={WELCOME} />
+        {messages.map((message, index) => (
+          <Bubble key={index} role={message.role} content={message.content} />
+        ))}
+        {pending && (
+          <li className="flex justify-start">
+            <div
+              dir="rtl"
+              className="rounded-2xl rounded-ss-sm border border-slate-200 bg-white px-4 py-3 text-start text-sm text-slate-500"
+            >
+              <span className="inline-flex items-center gap-2">
+                <span className="size-2 animate-pulse rounded-full bg-navy-700" />
+                מכין תשובה...
+              </span>
+            </div>
+          </li>
+        )}
+      </ol>
+      <div ref={endRef} />
+    </div>
+  );
+}
+
+function Bubble({ role, content }: ChatMessage) {
+  const isUser = role === "user";
+  return (
+    <li className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
+      {/* Screen-reader label kept outside the message text so it cannot affect its direction. */}
+      <span className="sr-only">{isUser ? "ההודעה שלך:" : "תשובה:"}</span>
+      {/* Explicit RTL: Hebrew paragraphs, numbered lists and amounts render in the right order;
+          embedded English or numbers keep their own order through the Unicode bidi algorithm. */}
+      <div
+        dir="rtl"
+        className={
+          "max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-4 py-3 text-start text-[15px] leading-7 " +
+          (isUser
+            ? "rounded-se-sm bg-navy-800 text-white"
+            : "rounded-ss-sm border border-slate-200 bg-white text-slate-800")
+        }
+      >
+        {content}
+      </div>
+    </li>
+  );
+}

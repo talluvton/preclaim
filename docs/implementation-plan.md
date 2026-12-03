@@ -61,8 +61,10 @@ backend/
                                 test_live.py (opt-in), scenarios/
 frontend/src/
   app/                          page.tsx, layout.tsx (lang="he" dir="rtl"), globals.css
-  components/                   ChatInterface, ClaimEditor, ClaimPreview,
-                                ClaimPdf, DocumentDownload
+  components/                   ChatInterface (state), MessageList, ChatComposer,
+                                CapNotice, CaseSummary; later ClaimEditor,
+                                ClaimPreview, ClaimPdf, DocumentDownload
+  lib/format.ts                 display formatting (₪ amounts, dates)
   services/api.ts               backend calls
   types/                        chat.ts, documents.ts (mirror the backend models)
 ```
@@ -247,8 +249,19 @@ are deferred to M5.
    the claim amount, and no conversation content or secrets were logged.
    The live evals, prompt tuning (for example, the number of questions in
    the first reply), and the final code review remain in M5.
-2. **M2 — Chat UI.** Next.js scaffold, RTL layout, `ChatInterface` with the
-   amount and cap display, reset, Hebrew errors.
+2. **M2 — Chat UI (complete).** Next.js 16 (App Router), TypeScript and
+   Tailwind 4 in `frontend/`: Hebrew RTL layout with Heebo and a navy brand
+   color, a chat column with a case summary panel (claim amount, cap status,
+   readiness, "תביעה חדשה" reset) that will also hold the draft in later
+   milestones. The full conversation and monetary state live in React state
+   and are sent on every turn; the welcome message is display-only. Multiline
+   input, a loading indicator, auto-scroll, duplicate-submit protection,
+   Hebrew errors (the unsent message is restored), the over-cap notice with
+   "update" and "continue" options, and readiness shown with a disabled draft
+   button. Verified with lint, typecheck, build, the backend tests, and a
+   check against the real backend (CORS, RTL page, over-cap response). Open
+   for M5: the backend cap notice addresses the user in the masculine
+   singular, unlike the gender-neutral interview messages.
 3. **M3 — Drafting and QA.** Draft and review prompts, document service,
    deterministic draft checks, `/api/draft` and `/api/validate`.
 4. **M4 — Editor and export.** `ClaimEditor` and `ClaimPreview`, PDF
