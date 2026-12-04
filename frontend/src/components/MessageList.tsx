@@ -5,8 +5,8 @@ import { useEffect, useRef } from "react";
 import type { ChatMessage } from "@/types/chat";
 
 const WELCOME =
-  "שלום! כאן אפשר להכין טיוטת כתב תביעה לבית משפט לתביעות קטנות.\n\n" +
-  "כדי להתחיל, אשמח לשמוע מה קרה, מול מי התעוררה המחלוקת ומה נעשה עד כה כדי לפתור אותה.\n\n" +
+  "שלום! כאן אפשר להכין טיוטת כתב תביעה לבית משפט לתביעות קטנות.\n" +
+  "כדי להתחיל, אשמח לשמוע מה קרה, מול מי התעוררה המחלוקת ומה נעשה עד כה כדי לפתור אותה.\n" +
   "במהלך השיחה אשאל מספר שאלות ממוקדות, כדי לאסוף את המידע הדרוש להכנת כתב התביעה.";
 
 interface Props {
@@ -22,7 +22,9 @@ export function MessageList({ messages, pending }: Props) {
   }, [messages, pending]);
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6" aria-live="polite">
+    // `relative` makes this the containing block of the absolutely positioned sr-only labels,
+    // so they are clipped here instead of extending the page and adding a page scrollbar.
+    <div className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-6" aria-live="polite">
       <ol className="mx-auto flex max-w-3xl flex-col gap-4">
         {/* The welcome message is shown only; the conversation sent to the backend starts with the user. */}
         <Bubble role="assistant" content={WELCOME} />
