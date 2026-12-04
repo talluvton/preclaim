@@ -80,7 +80,11 @@ Use the LLM for understanding. Use Python for enforcement.
 - Frontend: Next.js, TypeScript, Tailwind CSS, in frontend/.
 - All LLM calls stay in the backend. Routes stay thin.
 - The backend is stateless; the frontend holds the conversation and the
-  draft in memory. No authentication, database, or persistence.
+  draft in React state, kept in the browser's sessionStorage so that a page
+  refresh restores them (never localStorage; only completed state, no
+  pending requests or errors; cleared by "new claim"). sessionStorage is
+  per tab, unencrypted, and not permanent storage. No authentication,
+  database, or server-side persistence.
 - API keys and configuration come from environment variables only.
 - No RAG, vector stores, Jira integration, LangChain/LangGraph, or
   multi-agent frameworks.

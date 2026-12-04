@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { CapNotice } from "@/components/CapNotice";
 import { CaseSummary } from "@/components/CaseSummary";
@@ -8,6 +8,7 @@ import { ChatComposer } from "@/components/ChatComposer";
 import { ClaimPreview } from "@/components/ClaimPreview";
 import { DraftView } from "@/components/DraftView";
 import { MessageList } from "@/components/MessageList";
+import { clearSession, loadSession, saveSession } from "@/lib/session";
 import { ApiError, generateDraft, reviewDraft, sendChat, validateDraft } from "@/services/api";
 import type { CapInfo, ChatMessage } from "@/types/chat";
 import type {
@@ -27,33 +28,39 @@ interface AiReview {
 const UNEXPECTED_ERROR = "אירעה שגיאה בלתי צפויה. אפשר לנסות שוב.";
 
 /**
- * The interview workspace. Holds the conversation, the monetary state and the draft
- * in memory only; the backend re-checks everything on every request.
+ * The interview workspace. Holds the conversation, the monetary state and the draft in
+ * React state, kept in sessionStorage so that a refresh restores them; the backend
+ * re-checks everything on every request. Rendered only in the browser (see app/page.tsx).
  */
 export function ChatInterface() {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [claimAmount, setClaimAmount] = useState<string | null>(null);
-  const [capAckAmount, setCapAckAmount] = useState<string | null>(null);
-  const [cap, setCap] = useState<CapInfo | null>(null);
-  const [ready, setReady] = useState(false);
-  const [input, setInput] = useState("");
+  const [saved] = useState(loadSession); // read once, before the first render
+  const [messages, setMessages] = useState<ChatMessage[]>(saved?.messages ?? []);
+  const [claimAmount, setClaimAmount] = useState<string | null>(saved?.claimAmount ?? null);
+  const [capAckAmount, setCapAckAmount] = useState<string | null>(saved?.capAckAmount ?? null);
+  const [cap, setCap] = useState<CapInfo | null>(saved?.cap ?? null);
+  const [ready, setReady] = useState(saved?.ready ?? false);
+  const [input, setInput] = useState(saved?.input ?? "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<DraftResponse | null>(null); // as generated and reviewed
-  const [claim, setClaim] = useState<ClaimDraft | null>(null); // latest text, with edits
+  // As generated and reviewed.
+  const [draft, setDraft] = useState<DraftResponse | null>(saved?.draft ?? null);
+  const [claim, setClaim] = useState<ClaimDraft | null>(saved?.claim ?? null); // with edits
   // Check and review results for `claim`, with the conversation length they checked;
   // null once the text is edited.
-  const [check, setCheck] = useState<{ result: DraftCheck; messageCount: number } | null>(null);
-  const [aiReview, setAiReview] = useState<AiReview | null>(null);
+  const [check, setCheck] = useState<{ result: DraftCheck; messageCount: number } | null>(
+    saved?.check ?? null,
+  );
+  const [aiReview, setAiReview] = useState<AiReview | null>(saved?.aiReview ?? null);
   // A failed quality check of `claim`, with the conversation length it tried to check.
   const [checkError, setCheckError] = useState<{ message: string; messageCount: number } | null>(
     null,
   );
-  const [edited, setEdited] = useState(false);
-  const [draftMessageCount, setDraftMessageCount] = useState(0); // conversation length it reflects
+  const [edited, setEdited] = useState(saved?.edited ?? false);
+  // The conversation length the draft reflects.
+  const [draftMessageCount, setDraftMessageCount] = useState(saved?.draftMessageCount ?? 0);
   const [drafting, setDrafting] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [view, setView] = useState<"chat" | "draft">("chat");
+  const [view, setView] = useState<"chat" | "draft">(saved?.draft ? saved.view : "chat");
   const pendingRef = useRef(false); // blocks a second request before React re-renders
   const checkingRef = useRef(false); // blocks a second quality check request
   const editVersion = useRef(0); // discards results for text that changed meanwhile
@@ -86,6 +93,50 @@ export function ChatInterface() {
     if (draft.check.over_cap) labels.push("סכום התביעה עולה על תקרת התביעות הקטנות.");
     if (draftOutdated) labels.push("ייתכן שהטיוטה אינה משקפת את עדכוני השיחה האחרונים.");
   }
+
+  // Save completed state only. While a chat reply is pending, the conversation is saved
+  // without the unanswered message, which goes back into the input for the user to resend.
+  // A draft is replaced only when generation succeeds, and a running quality check has
+  // already cleared its earlier results, so an interrupted request never looks completed.
+  useEffect(() => {
+    const awaiting = pending ? messages[messages.length - 1] : undefined;
+    const savedMessages = awaiting ? messages.slice(0, -1) : messages;
+    const savedInput = awaiting ? awaiting.content : input;
+    if (savedMessages.length === 0 && !savedInput.trim() && !claim) {
+      clearSession();
+      return;
+    }
+    saveSession({
+      messages: savedMessages,
+      input: savedInput,
+      claimAmount,
+      capAckAmount,
+      cap,
+      ready,
+      draft,
+      claim,
+      check,
+      aiReview,
+      edited,
+      draftMessageCount,
+      view: draft ? view : "chat",
+    });
+  }, [
+    pending,
+    messages,
+    input,
+    claimAmount,
+    capAckAmount,
+    cap,
+    ready,
+    draft,
+    claim,
+    check,
+    aiReview,
+    edited,
+    draftMessageCount,
+    view,
+  ]);
 
   async function send() {
     const text = input.trim();
@@ -231,6 +282,7 @@ export function ChatInterface() {
     setView("chat");
     clearInput();
     setError(null);
+    clearSession();
     inputRef.current?.focus();
   }
 

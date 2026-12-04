@@ -29,7 +29,7 @@ re-checks what it relies on, with simple, proportionate checks.
 ## 2. Architecture
 
 ```
-Browser (Next.js, RTL; React state: conversation, claim amount, draft)
+Browser (Next.js, RTL; React state kept in sessionStorage: conversation, claim amount, draft)
    │ conversation history with each request that needs it
    ▼
 FastAPI (stateless)
@@ -221,8 +221,28 @@ legal advice.
 - RTL layout with a Hebrew font. `ChatInterface` shows the conversation, the
   recorded claim amount, and the cap notice with its options. `ClaimEditor`
   edits the six sections, `DraftStatus` shows check results and draft
-  status, and `ClaimPreview` renders the formatted draft. "תביעה חדשה" clears all state;
-  nothing is persisted.
+  status, and `ClaimPreview` renders the formatted draft. "תביעה חדשה" clears all state,
+  including the stored session.
+- Session persistence (`lib/session.ts`): the claim is kept in the browser's
+  sessionStorage, so a page refresh restores it. Stored: the conversation,
+  unsent input, claim amount, cap status and acknowledgement, readiness, the
+  generated draft and the edited text, the check and review results with the
+  conversation length they checked, the edited flag, the draft's conversation
+  length, and the active tab. Not stored: pending requests, loading states,
+  errors or a failed check. The workspace renders only in the browser
+  (`app/page.tsx` loads `ChatInterface` with `next/dynamic` and `ssr: false`) and
+  reads the session as its initial state, so there is no hydration mismatch
+  and nothing is saved before restoration. A refresh during a request never
+  restores it half done: an unanswered chat message is saved back into the
+  input for the user to resend, a draft is replaced only when generation
+  succeeds, and a running quality check has already cleared its earlier
+  results. Requests are never retried automatically. Missing, invalid or
+  unavailable storage starts a new claim (or keeps the claim in memory only),
+  with a console warning that names only the error type, never stored content.
+  Limitations: sessionStorage is per tab and cleared when the tab closes; it
+  is not encrypted and not permanent storage; anyone with access to the open
+  browser tab can read it. localStorage is not used because the conversation
+  may contain personal information. The backend stays stateless.
 - Export runs in the browser and always uses the latest edits. Markdown and
   PDF include the incomplete, unresolved-issues and over-cap labels.
 - PDF: browser printing ("Save as PDF") of `ClaimPreview` with print styles.
@@ -378,6 +398,8 @@ are deferred to M5.
    details reported as non-blocking warnings, contradictions reported as
    blocking, the unified draft quality status, and claim amount changes
    with export.
+   After M4: session-scoped persistence in sessionStorage (see section 9),
+   so a page refresh keeps the current claim.
 5. **M5 — Evaluation and polish.** Tests for the drafting and export
    safeguards, the live interview and drafting evals with transcript review,
    prompt tuning, a final code review, an RTL pass, and a README with

@@ -1,4 +1,13 @@
-import { ChatInterface } from "@/components/ChatInterface";
+"use client";
+
+import dynamic from "next/dynamic";
+
+// The workspace restores the claim from sessionStorage, which exists only in the
+// browser, so it is not rendered on the server (no hydration mismatch).
+const ChatInterface = dynamic(
+  () => import("@/components/ChatInterface").then((module) => module.ChatInterface),
+  { ssr: false },
+);
 
 export default function Home() {
   return (
