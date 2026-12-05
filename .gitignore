@@ -83,6 +83,10 @@ next-env.d.ts
 # ---------- Generated exports (local runs) ----------
 *.pdf
 !backend/tests/fixtures/**/*.pdf
+!backend/assets/*.pdf
+
+# Development reference material (example PDFs, proof of concept); not part of the app
+references/
 
 # ---------- Logs ----------
 logs/

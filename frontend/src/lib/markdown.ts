@@ -1,7 +1,8 @@
-import { DOCUMENT_TITLE, SECTIONS, type ClaimDraft } from "@/types/documents";
+import { claimOutline } from "@/lib/claimOutline";
+import { DOCUMENT_TITLE, type ClaimDraft } from "@/types/documents";
 
-/** The statement of claim as Markdown: the six sections in order, warning labels first. */
-export function toMarkdown(claim: ClaimDraft, labels: string[]): string {
+/** The statement of claim as Markdown, in the form's order, warning labels first. */
+export function toMarkdown(claim: ClaimDraft, claimAmount: string | null, labels: string[]): string {
   // Single line breaks would be merged by Markdown renderers; keep them as hard breaks.
   const keepLines = (text: string) => text.trim().replace(/([^\n])\n(?!\n)/g, "$1  \n");
 
@@ -12,15 +13,24 @@ export function toMarkdown(claim: ClaimDraft, labels: string[]): string {
       .map((line) => `# ${line}`)
       .join("\n"),
   );
-  for (const { key, title } of SECTIONS.slice(1)) {
-    parts.push(`## ${title}\n\n${keepLines(claim[key])}`);
+  for (const section of claimOutline(claim, claimAmount)) {
+    const body: string[] = [];
+    for (const [label, value] of section.rows ?? []) body.push(`- **${label}:** ${keepLines(value)}`);
+    const items = section.items ?? [];
+    items.forEach((item, i) => body.push(`${(section.start ?? 1) + i}. ${keepLines(item)}`));
+    if (section.items && items.length === 0 && section.empty) body.push(section.empty);
+    parts.push(`## ${section.title}\n\n${body.join("\n")}`);
   }
   return parts.join("\n\n") + "\n";
 }
 
-/** Download text as a UTF-8 file (with BOM so that Windows editors detect Hebrew correctly). */
+/** Download a file (text gets a BOM so that Windows editors detect Hebrew correctly). */
 export function downloadText(text: string, filename: string, type: string): void {
-  const url = URL.createObjectURL(new Blob(["﻿", text], { type: `${type};charset=utf-8` }));
+  downloadBlob(new Blob(["﻿", text], { type: `${type};charset=utf-8` }), filename);
+}
+
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;

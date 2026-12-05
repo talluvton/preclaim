@@ -4,6 +4,7 @@ import type {
   DraftRequest,
   DraftResponse,
   DraftReview,
+  ExportRequest,
   ValidateRequest,
 } from "@/types/documents";
 
@@ -30,7 +31,16 @@ export function validateDraft(request: ValidateRequest): Promise<DraftCheck> {
   return post("/api/validate", request);
 }
 
+/** The current draft as the filled official form (PDF). The backend makes no LLM call. */
+export async function exportPdf(request: ExportRequest): Promise<Blob> {
+  return (await send("/api/export/pdf", request)).blob();
+}
+
 async function post<T>(path: string, body: unknown): Promise<T> {
+  return (await send(path, body)).json();
+}
+
+async function send(path: string, body: unknown): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(`${API_URL}${path}`, {
@@ -50,5 +60,5 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     }
     throw new ApiError("אירעה שגיאה בלתי צפויה. אפשר לנסות שוב.");
   }
-  return response.json();
+  return response;
 }

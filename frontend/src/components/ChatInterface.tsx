@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { CapNotice } from "@/components/CapNotice";
 import { CaseSummary } from "@/components/CaseSummary";
 import { ChatComposer } from "@/components/ChatComposer";
-import { ClaimPreview } from "@/components/ClaimPreview";
 import { DraftView } from "@/components/DraftView";
 import { MessageList } from "@/components/MessageList";
 import { clearSession, loadSession, saveSession } from "@/lib/session";
@@ -14,7 +13,7 @@ import type {
   DraftCheck,
   DraftIssue,
   DraftResponse,
-  SectionKey,
+  ExportRequest,
 } from "@/types/documents";
 
 /** AI review findings for the current text, and the conversation length they reviewed. */
@@ -68,18 +67,19 @@ export function ChatInterface() {
   const showCapNotice = cap?.status === "exceeds" && !capAcknowledged && cap.notice_he;
   // The conversation continued after the draft was created.
   const draftOutdated = draft !== null && messages.length > draftMessageCount;
-  // Results count only for the conversation they checked (edits clear them; see editSection).
+  // Results count only for the conversation they checked (edits clear them; see editClaim).
   // A result that arrives after the conversation changed is therefore never current.
   const currentCheck = check && check.messageCount === messages.length ? check.result : null;
   const currentReview = aiReview && aiReview.messageCount === messages.length ? aiReview : null;
   const currentCheckError =
     checkError && checkError.messageCount === messages.length ? checkError.message : null;
 
-  // Warning labels carried into the exports (no internal check details).
+  // Warning labels carried into the Markdown export (no internal check details). The PDF
+  // export gets the same information from the backend, which recomputes the checks.
   const labels: string[] = [];
+  const blocking = (issues: DraftIssue[] = []) =>
+    issues.some((issue) => issue.severity === "blocking");
   if (draft) {
-    const blocking = (issues: DraftIssue[] = []) =>
-      issues.some((issue) => issue.severity === "blocking");
     const unresolved = blocking(currentCheck?.issues) || blocking(currentReview?.issues);
     if (!currentCheck || !currentReview) {
       labels.push("בדיקות האיכות לא הורצו במלואן על הגרסה הנוכחית של הטיוטה.");
@@ -207,10 +207,22 @@ export function ChatInterface() {
     }
   }
 
-  function editSection(key: SectionKey, value: string) {
+  const exportRequest: ExportRequest | null = claim && {
+    messages,
+    claim_amount: claimAmount,
+    cap_ack_amount: capAckAmount,
+    incomplete: false,
+    draft: claim,
+    edited,
+    review_current: currentReview !== null,
+    review_blocking: blocking(currentReview?.issues),
+    conversation_changed: draftOutdated,
+  };
+
+  function editClaim(next: ClaimDraft) {
     if (!claim) return;
     editVersion.current += 1;
-    setClaim({ ...claim, [key]: value });
+    setClaim(next);
     setEdited(true);
     setCheck(null); // earlier results do not apply to the new text
     setAiReview(null);
@@ -291,15 +303,8 @@ export function ChatInterface() {
   }
 
   return (
-    <div className="mx-auto flex h-full w-full max-w-7xl flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-6 lg:p-6 print:block print:h-auto print:p-0">
-      {/* The printed document (PDF export): only the statement of claim and its warnings. */}
-      {claim && (
-        <div className="hidden print:block">
-          <ClaimPreview claim={claim} labels={labels} />
-        </div>
-      )}
-
-      <div className="lg:order-2 print:hidden">
+    <div className="mx-auto flex h-full w-full max-w-7xl flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:gap-6 lg:p-6">
+      <div className="lg:order-2">
         <CaseSummary
           claimAmount={claimAmount}
           cap={cap}
@@ -316,7 +321,7 @@ export function ChatInterface() {
 
       <section
         aria-label="סביבת עבודה"
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 lg:order-1 lg:rounded-xl lg:border lg:border-slate-200 lg:shadow-sm print:hidden"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-slate-50 lg:order-1 lg:rounded-xl lg:border lg:border-slate-200 lg:shadow-sm"
       >
         {(draft || drafting) && (
           <div role="tablist" className="flex shrink-0 gap-1 border-b border-slate-200 bg-white px-4 sm:px-6">
@@ -349,6 +354,8 @@ export function ChatInterface() {
           <DraftView
             result={draft}
             claim={claim}
+            claimAmount={claimAmount}
+            exportRequest={exportRequest}
             check={currentCheck}
             reviewIssues={currentReview?.issues ?? null}
             checkError={currentCheckError}
@@ -356,7 +363,7 @@ export function ChatInterface() {
             labels={labels}
             drafting={drafting}
             checking={checking}
-            onChange={editSection}
+            onChange={editClaim}
             onQualityCheck={runQualityCheck}
           />
         ) : (

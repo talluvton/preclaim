@@ -1,6 +1,5 @@
 import type { CapInfo, ChatMessage } from "@/types/chat";
 import type { ClaimDraft, DraftCheck, DraftIssue, DraftResponse } from "@/types/documents";
-import { SECTIONS } from "@/types/documents";
 
 /**
  * The claim as kept in sessionStorage, so that a page refresh does not lose it. Only
@@ -23,12 +22,13 @@ export interface SavedSession {
   view: "chat" | "draft";
 }
 
-const KEY = "preclaim-session-v1";
+const KEY = "preclaim-session-v2";
+const V1_KEY = "preclaim-session-v1"; // before the official form structure
 
 export function loadSession(): SavedSession | null {
   try {
     const raw = window.sessionStorage.getItem(KEY);
-    if (!raw) return null;
+    if (!raw) return upgradeV1();
     const saved = JSON.parse(raw) as SavedSession;
     if (isValid(saved)) return saved;
     console.warn("Stored claim session discarded: unexpected data shape.");
@@ -52,17 +52,57 @@ export function saveSession(session: SavedSession): void {
 export function clearSession(): void {
   try {
     window.sessionStorage.removeItem(KEY);
+    window.sessionStorage.removeItem(V1_KEY);
   } catch {
     // Nothing to clear.
   }
 }
 
+/**
+ * A session saved before the official form structure: keep the conversation, the claim
+ * amount, the cap state and the unsent input. The old draft and its check results do not
+ * fit the new structure and are dropped, and readiness is reassessed by the next interview
+ * turn under the new requirements. The user can create the draft again.
+ */
+function upgradeV1(): SavedSession | null {
+  const raw = window.sessionStorage.getItem(V1_KEY);
+  if (!raw) return null;
+  window.sessionStorage.removeItem(V1_KEY);
+  const old = JSON.parse(raw) as Partial<SavedSession>;
+  const upgraded: SavedSession = {
+    messages: old.messages ?? [],
+    input: old.input ?? "",
+    claimAmount: old.claimAmount ?? null,
+    capAckAmount: old.capAckAmount ?? null,
+    cap: old.cap ?? null,
+    ready: false,
+    draft: null,
+    claim: null,
+    check: null,
+    aiReview: null,
+    edited: false,
+    draftMessageCount: 0,
+    view: "chat",
+  };
+  if (!isValid(upgraded)) return null;
+  saveSession(upgraded);
+  return upgraded;
+}
+
 /** A light shape check, enough to render safely; the backend re-checks everything anyway. */
 function isValid(saved: SavedSession): boolean {
-  const isClaim = (claim: unknown): claim is ClaimDraft =>
-    typeof claim === "object" &&
-    claim !== null &&
-    SECTIONS.every(({ key }) => typeof (claim as Record<string, unknown>)[key] === "string");
+  const isClaim = (claim: unknown): claim is ClaimDraft => {
+    const c = claim as Record<string, unknown> | null;
+    return (
+      typeof c === "object" &&
+      c !== null &&
+      Array.isArray(c.plaintiffs) &&
+      Array.isArray(c.defendants) &&
+      Array.isArray(c.hearing_preferences) &&
+      ["factual_background", "cause_of_action", "requested_relief", "appendices", "witnesses",
+        "court_locality", "court", "hearing_reason"].every((key) => typeof c[key] === "string")
+    );
+  };
   return (
     typeof saved === "object" &&
     saved !== null &&
@@ -71,6 +111,8 @@ function isValid(saved: SavedSession): boolean {
       (m) => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string",
     ) &&
     typeof saved.input === "string" &&
+    (saved.claimAmount === null || typeof saved.claimAmount === "string") &&
+    (saved.capAckAmount === null || typeof saved.capAckAmount === "string") &&
     typeof saved.ready === "boolean" &&
     typeof saved.edited === "boolean" &&
     typeof saved.draftMessageCount === "number" &&

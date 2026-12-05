@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from core.config import Settings, load_settings
 from main import create_app
 from services.ai_service import CLARIFY_AMOUNT_HE, LLMError
-from tests.conftest import FakeLLM, reply
+from tests.conftest import FakeLLM, ToolCall, reply
 
 AC_MESSAGE = (
     "קניתי מזגן בסכום 3,200 ₪ בחנות X, המזגן התקלקל אחרי שבועיים, "
@@ -43,6 +43,18 @@ def test_full_history_reaches_the_llm_and_no_amount_is_invented(
         (m["role"], m["content"]) for m in messages
     ]
     assert "Validated claim amount: none yet." in call["system"]
+
+
+def test_interview_turn_can_look_up_the_court(client: TestClient, fake_llm: FakeLLM) -> None:
+    fake_llm.outputs += [ToolCall("lookup_small_claims_court", {"locality": "חיפה"}),
+                         reply("באיזה בית משפט לבחור?")]  # fmt: skip
+    messages = [user(AC_MESSAGE), assistant("באיזה יישוב נמצאת החנות?"), user("בחיפה")]
+    response = client.post("/api/chat", json={"messages": messages})
+    assert response.status_code == 200
+    call = fake_llm.calls[0]
+    assert call["tools"] == ["lookup_small_claims_court"]
+    [result] = call["tool_results"]
+    assert result["status"] == "found" and result["districts"][0]["district"] == "חיפה"
 
 
 def test_explicit_claim_amount_is_validated_and_returned(

@@ -1,4 +1,4 @@
-import { SECTIONS, type DraftCheck, type DraftIssue } from "@/types/documents";
+import { SECTION_TITLES, type DraftCheck, type DraftIssue } from "@/types/documents";
 
 interface Props {
   overCap: boolean; // the amount exceeds the cap and the user chose to continue
@@ -9,10 +9,6 @@ interface Props {
   checking: boolean;
   onQualityCheck: () => void;
 }
-
-const SECTION_TITLES: Record<string, string> = Object.fromEntries(
-  SECTIONS.map(({ key, title }) => [key, title]),
-);
 
 /**
  * Draft status above the document. The deterministic checks and the AI review stay

@@ -33,14 +33,17 @@ Browser (Next.js, RTL; React state kept in sessionStorage: conversation, claim a
    │ conversation history with each request that needs it
    ▼
 FastAPI (stateless)
-   POST /api/chat      interview turn: one LLM call + amount and cap rules
+   POST /api/chat      interview turn: one LLM call (plus at most two rounds of the
+                       court lookup tool) + amount and cap rules
    POST /api/draft     draft → checks → review → (≤1 repair → checks → final review)
    POST /api/review    one AI review of the user's current draft, on request only
    POST /api/validate  deterministic Python checks only; no Anthropic API call
+   POST /api/export/pdf the current draft filled into the official form (טופס 114);
+                       checks recomputed; no Anthropic API call
    ▼
 Anthropic Messages API (structured outputs; used by /api/chat, /api/draft, /api/review)
 
-Export (Markdown, PDF) runs entirely in the browser.
+Markdown export runs in the browser; the PDF is built in memory by the backend.
 ```
 
 ## 3. Project structure
@@ -51,21 +54,34 @@ backend/
   core/config.py                settings from environment variables
   core/validation.py            deterministic rules: claim amount, monetary cap,
                                 draft checks
+  core/courts.py                court lookup over data/small_claims_courts.json
+  data/small_claims_courts.json localities, districts and small claims courts,
+                                derived from the Judiciary's open data
+  scripts/update_court_data.py  rebuilds the court data from data.gov.il
+  scripts/render_sample_pdfs.py renders synthetic sample PDFs for visual checks
+  assets/                       the form template and the font (with its licence)
   models/chat.py                conversation, request/response, interview output
   models/documents.py           ClaimDraft, review and validation results
   routes/chat.py                health, chat
-  routes/documents.py           draft, validate
-  services/ai_service.py        Anthropic client, prompt loading, interview turn
-  services/document_service.py  draft generation and QA orchestration
+  routes/documents.py           draft, review, validate, export/pdf
+  services/ai_service.py        Anthropic client, tool loop, court lookup tool,
+                                prompt loading, interview turn
+  services/document_service.py  draft generation, QA orchestration, PDF export
+  services/pdf_service.py       fills the official form template (layout, overflow,
+                                continuation and notice pages)
+  services/rtl.py               visual order for right-to-left PDF text
   prompts/                      interview.md, draft.md, review.md
   tests/                        test_validation.py, test_chat.py, test_llm.py,
-                                test_live.py (opt-in), scenarios/
+                                test_documents.py, test_courts.py, test_pdf.py,
+                                samples.py, test_live.py (opt-in), scenarios/
 frontend/src/
   app/                          page.tsx, layout.tsx (lang="he" dir="rtl"), globals.css
   components/                   ChatInterface (state), MessageList, ChatComposer,
                                 CapNotice, CaseSummary, DraftView, DraftStatus,
                                 ClaimEditor, ClaimPreview, DocumentDownload
   lib/format.ts                 display formatting (₪ amounts, dates)
+  lib/claimOutline.ts           the document in the form's order, shared by the
+                                preview and the Markdown export
   lib/markdown.ts               Markdown export and file download
   services/api.ts               backend calls
   types/                        chat.ts, documents.ts (mirror the backend models)
@@ -164,13 +180,57 @@ Flow:
    is complete only with a valid claim amount and no placeholders. A draft
    with remaining blocking issues is shown as not having passed.
 
+### The document structure (official form 114)
+
+`ClaimDraft` follows the official small claims form (טופס 114, sc21825, fifth
+edition) and keeps the six sections of the requirements: the fixed title;
+the parties as lists of one `Party` model (`plaintiffs`, individuals only;
+`defendants`, an individual or sole trader, an organization, or an unknown
+kind that is never guessed); the narrative `factual_background`,
+`cause_of_action` and `requested_relief`; and `appendices`. It adds the form's
+own fields: `additional_demand`, `witnesses`, `claims_last_year`, the court
+choice (`court_basis`, `court_locality`, `court`) and the hearing preference.
+The claim amount is not a draft field: every rendering takes the validated
+amount. Narrative paragraphs are separated by blank lines and numbered by
+the renderers, as the form's numbered "נימוקי התביעה" (facts, then grounds,
+then relief). Signatures, signing dates, declarations and the case number
+have no field and are never filled.
+
+Required details (as on the form): the plaintiff's first and last name, ID
+type and number, street, locality and mobile phone; the defendant's kind,
+name, street and locality; the court basis, locality and court; the claims
+count. Missing ones are listed as missing and make the draft incomplete.
+Recommended or important but not required: the plaintiff's email and the
+defendant's ID number (warnings). Everything else is optional.
+
+### Court lookup tool
+
+`lookup_small_claims_court` is a deterministic tool the interview model may
+call. It looks a locality up in `data/small_claims_courts.json`, derived from
+two official datasets on data.gov.il (localities by judicial district for
+small claims, and the courts registry), joined on the Hebrew district name.
+The data maps a locality to a district, not to one court, so the tool returns
+the district(s) and their small claims courts (`found`, `ambiguous`), or up to
+five official names as suggestions (`not_found`); the user chooses, and may
+defer the choice. Names are kept exactly as published (including a truncated
+one); normalization is for comparison only. A court whose official name says
+it holds no hearings is flagged `reception_only`. The tool loop allows two
+rounds per call; after that the model must answer without tools
+(`tool_choice: none`). Logs record the tool name and result status only,
+never the locality.
+
 ## 7. Draft checks and quality review
 
 Two separate kinds of check. Together they cover structure, factual
 consistency with the conversation, and content quality. They are **not**
 legal verification and never guarantee legal correctness.
 
-- **Deterministic checks (Python):** six non-blank sections; the relief
+- **Deterministic checks (Python):** non-blank narrative sections; missing
+  required form details (listed as missing, not as issues); warnings for a
+  missing plaintiff email or defendant ID number; the court choice against
+  the official data, each a separate warning (unknown locality, a court in
+  none of an ambiguous locality's districts, a district mismatch, a court not
+  in the official list, a reception-only location); the relief
   section states the recorded claim amount and no other total; other
   monetary amounts not stated literally in the user's messages are
   non-blocking warnings ("not stated explicitly; verify it matches the
@@ -243,12 +303,31 @@ legal advice.
   is not encrypted and not permanent storage; anyone with access to the open
   browser tab can read it. localStorage is not used because the conversation
   may contain personal information. The backend stays stateless.
-- Export runs in the browser and always uses the latest edits. Markdown and
-  PDF include the incomplete, unresolved-issues and over-cap labels.
-- PDF: browser printing ("Save as PDF") of `ClaimPreview` with print styles.
-  `@react-pdf/renderer` was not used: it has no reliable bidirectional text
-  support for Hebrew without manual string processing, while the browser's
-  own layout engine renders RTL, mixed text and page breaks correctly.
+- Exports always use the latest edits. The preview and the Markdown export
+  render the same outline (`lib/claimOutline.ts`) in the form's order; the
+  Markdown export carries the incomplete, unresolved-issues, over-cap and
+  outdated labels.
+- PDF (`POST /api/export/pdf`): the official form template filled in by the
+  backend (`services/pdf_service.py`), with reportlab drawing an overlay at
+  coordinates measured from the template and pypdf merging it. The backend
+  recomputes the amount, the cap and the deterministic checks; the client
+  sends only three flags it alone knows (the AI review is current, it found
+  blocking issues, the conversation continued). When there is anything to
+  report, a notice page comes first ("הערות לטיוטה", stating that it is for the
+  user's review only and is not part of the form): the status labels, the
+  missing details, and every deterministic finding, blocking and warning.
+  Nothing is cut: a field that does not fit at 10pt or 9pt shows "ראו דף
+  המשך" and continues on continuation pages appended after page 9 (so the
+  form's "עמוד X מתוך 9" footers stay right); the reasons, documents and
+  witnesses lists move there as a whole; parties beyond the form's two slots
+  per table continue there and the form's "attached" box is ticked; a
+  defendant of unknown kind is placed only there, with a note. Hebrew is
+  drawn in visual order by `services/rtl.py` (python-bidi's resolved levels,
+  read from its debug output, plus reordering and bracket mirroring).
+- Session v2 (`preclaim-session-v2`): a v1 session is upgraded once, keeping
+  the conversation, the claim amount, the cap state and the unsent input;
+  the old draft and its results are dropped and readiness is reset, to be
+  reassessed under the new interview requirements.
 
 ## 10. Testing and evaluation
 
@@ -405,6 +484,19 @@ are deferred to M5.
    prompt tuning, a final code review, an RTL pass, and a README with
    Windows setup.
 
+6. **M6 — Official form (טופס 114).** The structured `ClaimDraft` above, the
+   court lookup tool and its data, the updated interview, draft and review
+   prompts, the extended deterministic checks, the filled-form PDF with
+   continuation and notice pages, the shared outline for the preview and
+   Markdown, the editor for parties and form fields, and the session upgrade.
+   Acceptance: the air-conditioner and a two-plaintiff company scenario run
+   end to end live (interview, lookup, draft, PDF); every applicable form
+   field appears consistently in the preview, Markdown and PDF; nothing is
+   cut, no party is omitted, nothing is invented, and no declaration,
+   signature or date is filled; representative PDFs (short, long with
+   continuation pages, multiple parties, missing details) are checked
+   visually.
+
 ## 12. Acceptance criteria
 
 - **Air-conditioner scenario:** the first reply asks a few focused questions
@@ -441,6 +533,8 @@ are deferred to M5.
 | Readiness declared too early | Explicit approval; pre-draft summary; placeholders; the incomplete label |
 | Invented facts in the draft | Prompt rules; monetary checks; review; one repair; placeholders; user editing; the "did not pass" status |
 | Checks mistaken for legal approval | Quality-check terminology in the UI; "editable draft, not legal advice" label |
-| Prompt injection in the conversation | Content treated as data; no tools; schema-bound outputs; Python enforces the amount and cap |
+| Prompt injection in the conversation | Content treated as data; one read-only deterministic tool; schema-bound outputs; Python enforces the amount and cap |
+| The court choice is read as a jurisdiction ruling | The tool returns a district and its courts only; the user chooses; checks are warnings |
+| The template changes in a new edition | The template is versioned (SHA-256 in the README); all coordinates live in `pdf_service.py` |
 | Cost and latency grow with history | One call per interview turn; request size limits |
 | Nondeterminism | Mocked tests for deterministic logic; opt-in live evals for behaviour |

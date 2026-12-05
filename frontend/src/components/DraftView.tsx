@@ -9,12 +9,14 @@ import type {
   DraftCheck,
   DraftIssue,
   DraftResponse,
-  SectionKey,
+  ExportRequest,
 } from "@/types/documents";
 
 interface Props {
   result: DraftResponse | null;
   claim: ClaimDraft | null; // the latest text, including the user's edits
+  claimAmount: string | null; // the validated amount (not a draft field)
+  exportRequest: ExportRequest | null; // what the PDF export sends
   check: DraftCheck | null;
   reviewIssues: DraftIssue[] | null; // AI review of the current text; null if none is current
   checkError: string | null; // why the last quality check of the current text did not complete
@@ -22,7 +24,7 @@ interface Props {
   labels: string[]; // warning labels carried into the exports
   drafting: boolean;
   checking: boolean;
-  onChange: (key: SectionKey, value: string) => void;
+  onChange: (next: ClaimDraft) => void;
   onQualityCheck: () => void;
 }
 
@@ -78,13 +80,15 @@ export function DraftView(props: Props) {
               </button>
             ))}
           </div>
-          <DocumentDownload claim={claim} labels={props.labels} />
+          {props.exportRequest && (
+            <DocumentDownload request={props.exportRequest} labels={props.labels} />
+          )}
         </div>
 
         {mode === "edit" ? (
-          <ClaimEditor claim={claim} onChange={props.onChange} />
+          <ClaimEditor claim={claim} claimAmount={props.claimAmount} onChange={props.onChange} />
         ) : (
-          <ClaimPreview claim={claim} />
+          <ClaimPreview claim={claim} claimAmount={props.claimAmount} />
         )}
       </div>
     </div>

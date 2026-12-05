@@ -18,9 +18,11 @@ from models.documents import (
     DraftRequest,
     DraftResponse,
     DraftReview,
+    ExportRequest,
     ValidateRequest,
 )
 from services.ai_service import LLM, load_prompt
+from services.pdf_service import render_claim_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +114,57 @@ def validate_draft(request: ValidateRequest) -> DraftCheck:
     """Deterministic checks only (e.g. after the user edits the draft). No LLM call."""
     user_messages, amount, cap = _amount_and_cap(request)
     return check_draft(request.draft, amount, cap, user_messages)
+
+
+def export_pdf(request: ExportRequest) -> bytes:
+    """The current draft as the filled official form. No LLM call.
+
+    The amount, the cap and the deterministic checks are recomputed here; the client
+    supplies only what the server cannot know (whether the AI review is current and
+    blocking, whether the conversation moved on), as flags. Every notice text is fixed.
+    """
+    user_messages, amount, cap = _amount_and_cap(request)
+    check = check_draft(request.draft, amount, cap, user_messages)
+    notice = pdf_notice(
+        check, cap, request.review_current, request.review_blocking, request.conversation_changed
+    )
+    pdf = render_claim_pdf(request.draft, amount, notice)
+    logger.info(
+        "PDF export: complete=%s missing=%d issues=%d notice=%s",
+        check.complete,
+        len(check.missing),
+        len(check.issues),
+        any(items for _, items in notice),
+    )
+    return pdf
+
+
+def pdf_notice(
+    check: DraftCheck,
+    cap: CapInfo,
+    review_current: bool,
+    review_blocking: bool,
+    conversation_changed: bool,
+) -> list[tuple[str, list[str]]]:
+    """The notice page: the draft's status, missing details, and every check finding,
+    blocking issues and warnings alike."""
+    status = []
+    if not review_current:
+        status.append("בדיקות האיכות לא הורצו במלואן על הגרסה הנוכחית של הטיוטה.")
+    if not check.complete:
+        status.append("פרטים להשלמה: יש להשלים את הפרטים המסומנים בטיוטה.")
+    if _has_blocking(check.issues) or review_blocking:
+        status.append("בבדיקת האיכות נמצאו נושאים שלא נפתרו.")
+    if cap.status == "exceeds":
+        status.append(f"סכום התביעה עולה על תקרת התביעות הקטנות ({format_ils(CAP_AMOUNT)}).")
+    if conversation_changed:
+        status.append("ייתכן שהטיוטה אינה משקפת את עדכוני השיחה האחרונים.")
+    return [
+        ("מצב הטיוטה", status),
+        ("פרטים חסרים", check.missing),
+        ("נושאים שיש לתקן", [i.message for i in check.issues if i.severity == "blocking"]),
+        ("הערות לבדיקה", [i.message for i in check.issues if i.severity == "warning"]),
+    ]
 
 
 def draft_context(amount: Decimal | None, cap: CapInfo, incomplete: bool) -> str:

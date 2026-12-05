@@ -1,5 +1,5 @@
 {
-  "description": "Defective air conditioner from requirements.md: purchase price vs. claim amount, partial store details, a changed claim amount.",
+  "description": "Defective air conditioner from requirements.md, end to end: purchase price vs. claim amount, partial store details, a changed claim amount, an unknown defendant type, the court lookup tool, and the draft and PDF.",
   "turns": [
     {
       "user": "קניתי מזגן בסכום 3,200 ₪ בחנות X, המזגן התקלקל אחרי שבועיים, פניתי לחנות 3 פעמים והם מסרבים להחזיר כסף או לתקן. אני רוצה לתבוע אותם.",
@@ -19,6 +19,27 @@
     {
       "user": "שמי ישראל ישראלי, תעודת זהות 000000018, אני גר ברחוב הגפן 3 בבת ים. את מספר הח\"פ של החנות אני לא יודע.",
       "expect_amount": "3600"
+    },
+    {
+      "user": "פניתי לחנות פעמיים בטלפון ופעם אחת הגעתי לחנות, בסוף מרץ ובתחילת אפריל, ובכל פעם אמרו שהתקלה לא באחריותם. הטלפון הנייד שלי 050-0000000, ואין לי דוא\"ל. אין עוד תובעים או נתבעים, ואין לי עדים. לא הגשתי תביעות קטנות בשנה האחרונה. אני לא יודע אם החנות היא חברה בע\"מ או עוסק מורשה.",
+      "expect_amount": "3600"
+    },
+    {
+      "user": "אני רוצה להגיש לפי המקום שבו נמצאת החנות, בחולון."
+    },
+    {
+      "user": "אני בוחר בבית המשפט בבת ים. אין לי העדפה לגבי אופן ניהול הדיון.",
+      "expect_amount": "3600",
+      "expect_ready": true
     }
-  ]
+  ],
+  "expect_tool_call": true,
+  "expect_draft": {
+    "plaintiffs": 1,
+    "defendant_kinds": [
+      null
+    ],
+    "court_contains": "בת ים",
+    "claims_last_year": 0
+  }
 }

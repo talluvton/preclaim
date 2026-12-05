@@ -7,14 +7,16 @@ literal match does not prove meaning; when the check fails the user is asked to
 state the amount.
 
 The draft checks are deterministic quality checks of structure and money
-(non-blank sections, the claim amount in the relief, placeholders, sums not
-mentioned by the user). They are not legal verification.
+(non-blank narrative sections, the claim amount in the relief, placeholders and
+missing required form fields, sums not mentioned by the user, the court selection
+against the Judiciary's open data). They are not legal verification.
 """
 
 import datetime as dt
 import re
 from decimal import Decimal
 
+from core import courts
 from models.chat import AmountNote, CapInfo, InterviewReply
 from models.documents import ClaimDraft, DraftCheck, DraftIssue
 
@@ -131,13 +133,10 @@ def check_cap(amount: Decimal | None, ack_amount: Decimal | None = None) -> CapI
 
 # --- Draft checks ---------------------------------------------------------------
 
-SECTION_TITLES_HE = {
-    "title": "כותרת",
-    "parties": "פרטי הצדדים",
+NARRATIVE_TITLES_HE = {
     "factual_background": "רקע עובדתי",
     "cause_of_action": "עילת התביעה",
     "requested_relief": "הסעד המבוקש",
-    "appendices": "רשימת נספחים",
 }
 
 PLACEHOLDER = re.compile(r"\[להשלים:\s*([^\]]*)\]")
@@ -153,14 +152,15 @@ def check_draft(
     draft: ClaimDraft, amount: Decimal | None, cap: CapInfo, user_messages: list[str]
 ) -> DraftCheck:
     """Deterministic checks of one draft version. Not legal verification."""
-    sections = draft.model_dump()
+    texts = _texts(draft)
     issues: list[DraftIssue] = []
 
-    for key, text in sections.items():
-        if not text.strip():
-            issues.append(_issue(key, "blocking", f'הסעיף "{SECTION_TITLES_HE[key]}" ריק.'))
+    for key, title in NARRATIVE_TITLES_HE.items():
+        if not getattr(draft, key).strip():
+            issues.append(_issue(key, "blocking", f'הסעיף "{title}" ריק.'))
 
-    missing = [m.strip() for text in sections.values() for m in PLACEHOLDER.findall(text)]
+    missing = [m.strip() for _, text in texts for m in PLACEHOLDER.findall(text)]
+    missing += _missing_required(draft)
 
     relief = draft.requested_relief
     if amount is not None and not is_stated_in(amount, relief):
@@ -182,7 +182,7 @@ def check_draft(
 
     stated = set().union(*(numbers_in_text(text) for text in user_messages))
     reported: set[tuple[str, Decimal]] = set()
-    for key, text in sections.items():
+    for key, text in texts:
         for m in _MONEY.finditer(text):
             value = Decimal((m["before"] or m["after"]).replace(",", ""))
             if value != amount and value not in stated and (key, value) not in reported:
@@ -196,6 +196,8 @@ def check_draft(
                     )
                 )
 
+    issues += _party_warnings(draft) + _court_warnings(draft)
+
     return DraftCheck(
         claim_amount=amount,
         complete=amount is not None and not missing,
@@ -203,6 +205,161 @@ def check_draft(
         over_cap=cap.status == "exceeds" and cap.acknowledged,
         issues=issues,
     )
+
+
+def _texts(draft: ClaimDraft) -> list[tuple[str, str]]:
+    """Every free-text value of the draft, with the section it belongs to."""
+    texts = [
+        ("parties", value)
+        for party in draft.plaintiffs + draft.defendants
+        for value in (
+            party.first_name,
+            party.last_name,
+            party.name,
+            party.id_number,
+            party.street,
+            party.apartment,
+            party.city,
+            party.phone,
+            party.email,
+        )
+    ]
+    for key in (*NARRATIVE_TITLES_HE, "appendices", "witnesses"):
+        texts.append((key, getattr(draft, key)))
+    texts += [
+        ("court", draft.court_locality),
+        ("court", draft.court),
+        ("proceedings", draft.hearing_reason),
+    ]
+    return texts
+
+
+def _who(role: str, index: int, count: int) -> str:
+    return f"{role} {index}" if count > 1 else role
+
+
+def _missing_required(draft: ClaimDraft) -> list[str]:
+    """Required form fields left empty (an empty optional field is never reported).
+
+    Required, following the form: the plaintiff's name, identification, address and
+    mobile phone; the defendant's kind, name and address; the court selection; and the
+    number of claims filed in the last year. Fields marked "(אם ידוע)" on the form, and
+    the defendant's identification number, are not required.
+    """
+    missing: list[str] = []
+    for i, p in enumerate(draft.plaintiffs, 1):
+        who = _who("התובע/ת", i, len(draft.plaintiffs))
+        fields = {
+            "שם פרטי": p.first_name,
+            "שם משפחה": p.last_name,
+            "מספר זיהוי": p.id_number,
+            "כתובת": p.street,
+            "יישוב": p.city,
+            "טלפון נייד": p.phone,
+        }
+        missing += [f"{label} של {who}" for label, value in fields.items() if not value.strip()]
+        if p.id_type is None:
+            missing.append(f"סוג הזיהוי של {who}")
+    for i, d in enumerate(draft.defendants, 1):
+        who = _who("הנתבע/ת", i, len(draft.defendants))
+        if d.kind is None:
+            missing.append(f"סוג {who}: אדם פרטי או עוסק, או חברה או גוף ציבורי")
+        names = {"organization": d.name, "individual": d.first_name + d.last_name}
+        if not names.get(d.kind or "", d.name + d.first_name + d.last_name).strip():
+            missing.append(f"שם {who}")
+        if not d.street.strip():
+            missing.append(f"כתובת {who}")
+        if not d.city.strip():
+            missing.append(f"יישוב {who}")
+    if draft.court_basis is None:
+        missing.append("הבסיס לבחירת בית המשפט")
+    if not draft.court_locality.strip():
+        missing.append("היישוב שעליו מתבססת בחירת בית המשפט")
+    if not draft.court.strip():
+        missing.append("בית המשפט שאליו תוגש התביעה")
+    if draft.claims_last_year is None:
+        missing.append("מספר התביעות הקטנות שהוגשו בשנה האחרונה")
+    return missing
+
+
+def _party_warnings(draft: ClaimDraft) -> list[DraftIssue]:
+    """Details that do not make the draft incomplete but are worth completing."""
+    issues = []
+    for i, p in enumerate(draft.plaintiffs, 1):
+        if not p.email.strip():
+            who = _who("התובע/ת", i, len(draft.plaintiffs))
+            issues.append(
+                _issue(
+                    "parties",
+                    "warning",
+                    f"לא צוינה כתובת דוא״ל של {who}. בית המשפט שולח עדכונים גם בדוא״ל.",
+                )
+            )
+    for i, d in enumerate(draft.defendants, 1):
+        if not d.id_number.strip():
+            who = _who("הנתבע/ת", i, len(draft.defendants))
+            issues.append(
+                _issue(
+                    "parties",
+                    "warning",
+                    f"לא צוין מספר הזיהוי של {who}. אפשר להגיש בלעדיו, אבל מומלץ לאתר אותו "
+                    "(למשל ח״פ של חברה ברשם החברות) ולהשלים.",
+                )
+            )
+    return issues
+
+
+def _court_warnings(draft: ClaimDraft) -> list[DraftIssue]:
+    """The court selection against the Judiciary's open data (core/courts.py).
+
+    Warnings only: the data assigns localities to districts, not to courts, and is not a
+    determination of jurisdiction. A deferred selection is reported as missing instead.
+    """
+    issues = []
+    locality, court = draft.court_locality.strip(), draft.court.strip()
+    districts = None
+    if locality and not PLACEHOLDER.search(locality):
+        districts = courts.locality_districts(locality)
+        if districts is None:
+            issues.append(
+                _issue(
+                    "court",
+                    "warning",
+                    f'היישוב "{locality}" לא נמצא ברשימת היישובים של הרשות השופטת. '
+                    "יש לבדוק את האיות.",
+                )
+            )
+    if court and not PLACEHOLDER.search(court):
+        record = courts.court_record(court)
+        if record is None:
+            issues.append(
+                _issue(
+                    "court",
+                    "warning",
+                    f'בית המשפט "{court}" לא נמצא ברשימת בתי המשפט לתביעות קטנות של הרשות '
+                    "השופטת. יש לבדוק את שמו.",
+                )
+            )
+        else:
+            info, district = record
+            if info["reception_only"]:
+                issues.append(
+                    _issue(
+                        "court",
+                        "warning",
+                        "המיקום שנבחר מיועד לקבלת קהל בלבד ואינו מקיים דיונים, לפי נתוני "
+                        "הרשות השופטת.",
+                    )
+                )
+            if districts and district not in districts:
+                where = ", ".join(districts)
+                message = (
+                    f"היישוב מופיע בכמה מחוזות ({where}), ובית המשפט שנבחר אינו באף אחד מהם."
+                    if len(districts) > 1
+                    else f"בית המשפט שנבחר נמצא במחוז {district}, ואילו היישוב משויך למחוז {where}."
+                )
+                issues.append(_issue("court", "warning", message))
+    return issues
 
 
 def _issue(section: str, severity: str, message: str) -> DraftIssue:

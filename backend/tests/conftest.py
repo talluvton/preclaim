@@ -11,17 +11,44 @@ from pydantic import BaseModel
 from core.config import load_settings
 from main import create_app
 from models.chat import ChatMessage, InterviewReply
+from services.ai_service import Tool
+
+
+@dataclass
+class ToolCall:
+    """A queued tool call: FakeLLM runs the named tool, then continues with the next output."""
+
+    name: str
+    input: dict[str, Any]
 
 
 @dataclass
 class FakeLLM:
     """Returns queued outputs (or raises queued exceptions) and records every call."""
 
-    outputs: list[BaseModel | Exception] = field(default_factory=list)
+    outputs: list[BaseModel | Exception | ToolCall] = field(default_factory=list)
     calls: list[dict[str, Any]] = field(default_factory=list)
 
-    def parse(self, system: str, messages: Sequence[ChatMessage], output_model: type) -> Any:
-        self.calls.append({"system": system, "messages": list(messages), "model": output_model})
+    def parse(
+        self,
+        system: str,
+        messages: Sequence[ChatMessage],
+        output_model: type,
+        tools: Sequence[Tool] = (),
+    ) -> Any:
+        call: dict[str, Any] = {
+            "system": system,
+            "messages": list(messages),
+            "model": output_model,
+            "tools": [tool.name for tool in tools],
+            "tool_results": [],
+        }
+        self.calls.append(call)
+        while isinstance(self.outputs[0], ToolCall):
+            queued = self.outputs.pop(0)
+            assert isinstance(queued, ToolCall)
+            tool = next(tool for tool in tools if tool.name == queued.name)
+            call["tool_results"].append(tool.run(tool.input_model.model_validate(queued.input)))
         output = self.outputs.pop(0)
         if isinstance(output, Exception):
             raise output
