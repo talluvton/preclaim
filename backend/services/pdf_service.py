@@ -1,6 +1,6 @@
 """The statement of claim as the official small claims form (טופס 114), filled in.
 
-The template (assets/sc21825-template.pdf) is a static nine-page PDF without form
+The template (resources/sc21825-template.pdf) is a static nine-page PDF without form
 fields, so the draft is drawn onto it at fixed coordinates measured from the
 template. Nothing is ever cut: a value that does not fit its field at 10pt or 9pt
 is replaced by a pointer and written in full on continuation pages, which are
@@ -9,10 +9,13 @@ list (claim reasons, documents, witnesses) moves to the continuation pages as a
 whole, never split. A notice page for the user's review is placed first when
 there is anything to report.
 
-Never filled: the case number, signatures, dates and declarations. Deterministic;
-no LLM call. The PDF is built in memory and never stored or logged.
+Never filled: the case number and the dates. The three signature places get a textual
+signature (the first plaintiff's name and ID number) only when the user explicitly
+approved it for this version; otherwise they stay blank. Deterministic; no LLM call.
+The PDF is built in memory and never stored or logged.
 """
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from io import BytesIO
@@ -24,18 +27,19 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-from core.validation import format_ils
 from models.documents import ClaimDraft, Party
 from services.rtl import to_visual
+from services.validation import format_ils
 
-ASSETS = Path(__file__).parents[1] / "assets"
-TEMPLATE = ASSETS / "sc21825-template.pdf"
+RESOURCES = Path(__file__).parents[1] / "resources"
+TEMPLATE = RESOURCES / "sc21825-template.pdf"
 FONT = "LiberationSans"  # covers Hebrew, Latin, digits and ₪ (OFL-1.1)
-pdfmetrics.registerFont(TTFont(FONT, str(ASSETS / "fonts" / "LiberationSans-Regular.ttf")))
+pdfmetrics.registerFont(TTFont(FONT, str(RESOURCES / "fonts" / "LiberationSans-Regular.ttf")))
 
 PAGE_W, PAGE_H = A4
 FORM_PAGES = 9
 SIZES = (10, 9)  # a field is never written smaller than 9pt
+CAPTION_SIZE = 8  # the defendants' numbers beside the form's headings, not a field
 LEADING = 1.25
 PAD = 3
 INK = (0.09, 0.2, 0.34)
@@ -81,8 +85,12 @@ PLAINTIFF_SLOTS: list[dict] = [  # page 1
         "minor": (514.7, 657.5),
     },
 ]
+# The form puts individual defendants (page 2) before organizations (page 3), so with
+# several defendants a "caption", beside the slot's heading, names the defendant's number
+# in the claim (its order in the draft), which the claim's text uses.
 INDIVIDUAL_DEFENDANT_SLOTS: list[dict] = [  # page 2: individuals and sole traders
     {
+        "caption": (62, 188, 225, 205),
         "first_name": (309, 243, 518, 262),
         "last_name": (69, 243, 309, 262),
         "id_number": (69, 282, 309, 304),
@@ -99,6 +107,7 @@ INDIVIDUAL_DEFENDANT_SLOTS: list[dict] = [  # page 2: individuals and sole trade
         "minor": (514.7, 394.0),
     },
     {
+        "caption": (62, 423, 164, 440),
         "first_name": (309, 468, 518, 487),
         "last_name": (69, 468, 309, 487),
         "id_number": (69, 507, 309, 528),
@@ -117,6 +126,7 @@ INDIVIDUAL_DEFENDANT_SLOTS: list[dict] = [  # page 2: individuals and sole trade
 ]
 ORGANIZATION_SLOTS: list[dict] = [  # page 3: companies and public bodies
     {
+        "caption": (62, 50, 310, 67),
         "name": (69, 149, 518, 172),
         "id_number": (69, 196, 304, 218),
         "street": (304, 299, 518, 321),
@@ -132,6 +142,7 @@ ORGANIZATION_SLOTS: list[dict] = [  # page 3: companies and public bodies
         },
     },
     {
+        "caption": (62, 401, 250, 418),
         "name": (69, 455, 518, 478),
         "id_number": (69, 502, 304, 524),
         "street": (304, 599, 518, 622),
@@ -187,6 +198,13 @@ HEARING: dict[str, Point] = {
     "written": (517.2, 588.6),
 }
 HEARING_REASON: Rect = (69, 630, 522, 679)  # page 7
+# Above the "חתימת התובע" lines on pages 5, 7 and 9, clear of the form's ✕ marks and of
+# the date line on page 7. One line only: a signature that does not fit is not drawn.
+SIGNATURES: list[tuple[int, Rect]] = [
+    (4, (74, 409, 240, 423)),
+    (6, (69, 694, 236, 708)),
+    (8, (69, 683, 192, 696)),
+]
 
 PARTY_LABELS = {
     "first_name": "שם פרטי",
@@ -333,6 +351,11 @@ class _Form:
         page, rect = page_slots[0]
         _draw_fitted(self.canvas(page), _fit(LIST_ON_CONTINUATION, rect), rect)  # type: ignore[arg-type]
 
+    def caption(self, page: int, rect: Rect, text: str) -> None:
+        """A short note in small type, on one line; left out if it does not fit."""
+        if _width(text, CAPTION_SIZE) <= rect[2] - rect[0] - 2 * PAD:
+            _draw_fitted(self.canvas(page), (CAPTION_SIZE, [text]), rect)
+
     def party(self, page: int, slot: dict, party: Party, who: str) -> None:
         """One party in one of the form's party slots."""
         values = _party_values(party)
@@ -369,7 +392,8 @@ def _party_text(party: Party, note: str = "") -> str:
 
 
 def _paragraphs(text: str) -> list[str]:
-    return [p.strip() for p in text.split("\n\n") if p.strip()]
+    """Paragraphs separated by a blank line (which may hold spaces), as in the preview."""
+    return [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
 
 
 def _lines(text: str) -> list[str]:
@@ -412,6 +436,8 @@ def _fill(form: _Form, draft: ClaimDraft, amount: Decimal | None) -> None:
     for page, slots, role, parties in groups:
         for slot, (index, party) in zip(slots, parties, strict=False):
             form.party(page, slot, party, who(role, index))
+            if role == "defendants" and many[role]:
+                form.caption(page, slot["caption"], f"{who(role, index)} בכתב התביעה")
         if len(parties) > len(slots):
             _tick(form.canvas(page), MORE_PARTIES_BOX[page])
             for index, party in parties[len(slots) :]:
@@ -425,7 +451,7 @@ def _fill(form: _Form, draft: ClaimDraft, amount: Decimal | None) -> None:
             form.continuation.append((who("defendants", index), _party_text(party, note)))
 
     court = draft.court.strip()
-    form.text(0, COURT_HEADER, court, "בית המשפט")
+    form.text(0, COURT_HEADER, court_short(court), "בית המשפט")
     amount_text = format_ils(amount) if amount is not None else "[להשלים: סכום התביעה]"
     form.text(3, AMOUNT, amount_text, "סכום התביעה")
     if draft.additional_demand:
@@ -442,6 +468,31 @@ def _fill(form: _Form, draft: ClaimDraft, amount: Decimal | None) -> None:
     for preference in draft.hearing_preferences:
         _tick(form.canvas(6), HEARING[preference])
     form.text(6, HEARING_REASON, draft.hearing_reason, "פירוט ההעדפה לאופן ניהול המשפט")
+
+
+def court_short(court: str) -> str:
+    """The court for the page 1 header, which already reads "בית המשפט לתביעות קטנות ב":
+    the part after "בית המשפט לתביעות קטנות - " (official names have this form). Other
+    text is kept as written."""
+    parts = re.split(r"\s+-\s+", court, maxsplit=1)
+    return parts[1].strip() if len(parts) == 2 and parts[1].strip() else court
+
+
+def signature_text(draft: ClaimDraft) -> str | None:
+    """The first plaintiff's textual signature, "first last, ת״ז number", or None when a
+    detail is missing or a placeholder, or the text does not fit every signature place
+    on one line. It is a typed name, not a digital signature."""
+    plaintiff = draft.plaintiffs[0]
+    parts = [plaintiff.first_name.strip(), plaintiff.last_name.strip(), plaintiff.id_number.strip()]
+    labels = {"id_card": "ת״ז", "passport": "דרכון"}
+    if not all(parts) or any("[" in part for part in parts) or plaintiff.id_type not in labels:
+        return None
+    text = f"{parts[0]} {parts[1]}, {labels[plaintiff.id_type]} {parts[2]}"
+    for _, rect in SIGNATURES:
+        fitted = _fit(text, rect)
+        if fitted is None or len(fitted[1]) != 1:
+            return None
+    return text
 
 
 # --- Flowing pages (notice and continuation) --------------------------------------
@@ -477,12 +528,20 @@ def _flow(title: str, intro: str, sections: list[tuple[str, str]]) -> BytesIO:
 
 
 def render_claim_pdf(
-    draft: ClaimDraft, amount: Decimal | None, notice: list[tuple[str, list[str]]]
+    draft: ClaimDraft,
+    amount: Decimal | None,
+    notice: list[tuple[str, list[str]]],
+    signature: str | None = None,
 ) -> bytes:
     """The filled form. `notice` holds (heading, items) for the notice page; empty
-    sections are skipped, and the page is omitted when there is nothing to report."""
+    sections are skipped, and the page is omitted when there is nothing to report.
+    `signature` (from `signature_text`, only with the user's approval) goes in the three
+    signature places; dates are never filled."""
     form = _Form()
     _fill(form, draft, amount)
+    if signature:
+        for page, rect in SIGNATURES:
+            _draw_fitted(form.canvas(page), _fit(signature, rect), rect)  # type: ignore[arg-type]
 
     writer = PdfWriter(clone_from=str(TEMPLATE))
     for page, (buffer, c) in zip(writer.pages, form.pages, strict=True):

@@ -1,5 +1,16 @@
 import type { CapInfo, ChatMessage } from "@/types/chat";
-import type { ClaimDraft, DraftCheck, DraftIssue, DraftResponse } from "@/types/documents";
+import {
+  COURT_BASIS_LABELS,
+  DEMAND_LABELS,
+  HEARING_LABELS,
+  ID_TYPE_LABELS,
+  ID_TYPES,
+  SECTION_TITLES,
+  type ClaimDraft,
+  type DraftCheck,
+  type DraftIssue,
+  type DraftResponse,
+} from "@/types/documents";
 
 /**
  * The claim as kept in sessionStorage, so that a page refresh does not lose it. Only
@@ -23,13 +34,12 @@ export interface SavedSession {
 }
 
 const KEY = "preclaim-session-v2";
-const V1_KEY = "preclaim-session-v1"; // before the official form structure
 
 export function loadSession(): SavedSession | null {
   try {
     const raw = window.sessionStorage.getItem(KEY);
-    if (!raw) return upgradeV1();
-    const saved = JSON.parse(raw) as SavedSession;
+    if (!raw) return null;
+    const saved: unknown = JSON.parse(raw);
     if (isValid(saved)) return saved;
     console.warn("Stored claim session discarded: unexpected data shape.");
   } catch (err) {
@@ -52,72 +62,115 @@ export function saveSession(session: SavedSession): void {
 export function clearSession(): void {
   try {
     window.sessionStorage.removeItem(KEY);
-    window.sessionStorage.removeItem(V1_KEY);
   } catch {
     // Nothing to clear.
   }
 }
 
-/**
- * A session saved before the official form structure: keep the conversation, the claim
- * amount, the cap state and the unsent input. The old draft and its check results do not
- * fit the new structure and are dropped, and readiness is reassessed by the next interview
- * turn under the new requirements. The user can create the draft again.
- */
-function upgradeV1(): SavedSession | null {
-  const raw = window.sessionStorage.getItem(V1_KEY);
-  if (!raw) return null;
-  window.sessionStorage.removeItem(V1_KEY);
-  const old = JSON.parse(raw) as Partial<SavedSession>;
-  const upgraded: SavedSession = {
-    messages: old.messages ?? [],
-    input: old.input ?? "",
-    claimAmount: old.claimAmount ?? null,
-    capAckAmount: old.capAckAmount ?? null,
-    cap: old.cap ?? null,
-    ready: false,
-    draft: null,
-    claim: null,
-    check: null,
-    aiReview: null,
-    edited: false,
-    draftMessageCount: 0,
-    view: "chat",
-  };
-  if (!isValid(upgraded)) return null;
-  saveSession(upgraded);
-  return upgraded;
+// A shape check of everything the UI reads from storage, so that a damaged or outdated
+// session starts a new claim instead of breaking the page. The backend re-checks the
+// content itself on every request.
+type Data = Record<string, unknown>;
+
+const isObject = (value: unknown): value is Data => typeof value === "object" && value !== null;
+const isText = (value: unknown) => typeof value === "string";
+const isTextOrNull = (value: unknown) => value === null || typeof value === "string";
+const isCount = (value: unknown) => Number.isInteger(value) && (value as number) >= 0;
+const isOneOf = (value: unknown, options: readonly unknown[]) => options.includes(value);
+const isListOf = (value: unknown, check: (item: unknown) => boolean) =>
+  Array.isArray(value) && value.every(check);
+
+const PARTY_TEXT = ["first_name", "last_name", "name", "id_number", "street", "apartment",
+  "city", "phone", "email"];
+const CLAIM_TEXT = ["title", "factual_background", "cause_of_action", "requested_relief",
+  "appendices", "witnesses", "court_locality", "court", "hearing_reason"];
+
+function isParty(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    PARTY_TEXT.every((key) => isText(value[key])) &&
+    typeof value.minor === "boolean" &&
+    isOneOf(value.kind, [null, ...Object.keys(ID_TYPES)]) &&
+    isOneOf(value.id_type, [null, ...Object.keys(ID_TYPE_LABELS)])
+  );
 }
 
-/** A light shape check, enough to render safely; the backend re-checks everything anyway. */
-function isValid(saved: SavedSession): boolean {
-  const isClaim = (claim: unknown): claim is ClaimDraft => {
-    const c = claim as Record<string, unknown> | null;
-    return (
-      typeof c === "object" &&
-      c !== null &&
-      Array.isArray(c.plaintiffs) &&
-      Array.isArray(c.defendants) &&
-      Array.isArray(c.hearing_preferences) &&
-      ["factual_background", "cause_of_action", "requested_relief", "appendices", "witnesses",
-        "court_locality", "court", "hearing_reason"].every((key) => typeof c[key] === "string")
-    );
-  };
+function isClaim(value: unknown): value is ClaimDraft {
   return (
-    typeof saved === "object" &&
-    saved !== null &&
-    Array.isArray(saved.messages) &&
-    saved.messages.every(
-      (m) => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string",
-    ) &&
-    typeof saved.input === "string" &&
-    (saved.claimAmount === null || typeof saved.claimAmount === "string") &&
-    (saved.capAckAmount === null || typeof saved.capAckAmount === "string") &&
+    isObject(value) &&
+    CLAIM_TEXT.every((key) => isText(value[key])) &&
+    isListOf(value.plaintiffs, isParty) &&
+    (value.plaintiffs as unknown[]).length > 0 &&
+    isListOf(value.defendants, isParty) &&
+    (value.defendants as unknown[]).length > 0 &&
+    isOneOf(value.additional_demand, [null, ...Object.keys(DEMAND_LABELS)]) &&
+    (value.claims_last_year === null || isCount(value.claims_last_year)) &&
+    isOneOf(value.court_basis, [null, ...Object.keys(COURT_BASIS_LABELS)]) &&
+    isListOf(value.hearing_preferences, (p) => isOneOf(p, Object.keys(HEARING_LABELS)))
+  );
+}
+
+function isIssue(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    isOneOf(value.section, [...Object.keys(SECTION_TITLES), "general"]) &&
+    isOneOf(value.severity, ["blocking", "warning"]) &&
+    isText(value.message)
+  );
+}
+
+function isCheck(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    isTextOrNull(value.claim_amount) &&
+    typeof value.complete === "boolean" &&
+    typeof value.over_cap === "boolean" &&
+    isListOf(value.missing, isText) &&
+    isListOf(value.issues, isIssue)
+  );
+}
+
+/** A result with the conversation length it applies to. */
+function isCounted(value: unknown, check: (data: Data) => boolean): boolean {
+  return value === null || (isObject(value) && isCount(value.messageCount) && check(value));
+}
+
+function isCap(value: unknown): boolean {
+  return (
+    value === null ||
+    (isObject(value) &&
+      isOneOf(value.status, ["unknown", "within", "exceeds"]) &&
+      isText(value.cap_amount) &&
+      isTextOrNull(value.excess) &&
+      typeof value.acknowledged === "boolean" &&
+      isTextOrNull(value.notice_he))
+  );
+}
+
+function isValid(saved: unknown): saved is SavedSession {
+  if (!isObject(saved)) return false;
+  const draft = saved.draft;
+  return (
+    isListOf(saved.messages, (m) => isObject(m) && isOneOf(m.role, ["user", "assistant"]) &&
+      isText(m.content)) &&
+    isText(saved.input) &&
+    isTextOrNull(saved.claimAmount) &&
+    isTextOrNull(saved.capAckAmount) &&
+    isCap(saved.cap) &&
     typeof saved.ready === "boolean" &&
     typeof saved.edited === "boolean" &&
-    typeof saved.draftMessageCount === "number" &&
-    (saved.view === "chat" || saved.view === "draft") &&
+    isCount(saved.draftMessageCount) &&
+    isOneOf(saved.view, ["chat", "draft"]) &&
     (saved.claim === null || isClaim(saved.claim)) &&
-    (saved.draft === null || (isClaim(saved.draft?.draft) && typeof saved.draft.check === "object"))
+    (draft === null ||
+      (isObject(draft) &&
+        isClaim(draft.draft) &&
+        isCheck(draft.check) &&
+        isListOf(draft.review_issues, isIssue) &&
+        typeof draft.passed === "boolean")) &&
+    // A draft and its current text go together.
+    (draft === null) === (saved.claim === null) &&
+    isCounted(saved.check, (c) => isCheck(c.result)) &&
+    isCounted(saved.aiReview, (r) => isListOf(r.issues, isIssue))
   );
 }

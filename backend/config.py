@@ -10,6 +10,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 DEFAULT_MODEL = "claude-sonnet-5-5"
+# Model call settings: code decisions, not environment variables. The frontend's request
+# time limits (frontend/src/services/api.ts) allow for these.
+LLM_MAX_TOKENS = 8000
+LLM_TIMEOUT_SECONDS = 90.0  # per attempt
+LLM_MAX_RETRIES = 2  # SDK retries: connection errors, timeouts, 408, 409, 429 and 5xx
 DEFAULT_CORS_ORIGINS = ("http://localhost:3000",)
 DEFAULT_LOG_LEVEL = "INFO"
 

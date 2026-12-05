@@ -2,7 +2,7 @@
 
 One interview turn is one LLM call over the full conversation (plus at most two
 rounds of the deterministic court lookup tool), followed by deterministic
-enforcement of the claim amount and the monetary cap (core/validation.py). Logs
+enforcement of the claim amount and the monetary cap (services/validation.py). Logs
 never contain prompt or conversation text, or tool inputs.
 """
 
@@ -19,9 +19,10 @@ from typing import Any, Protocol, TypeVar
 import anthropic
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from core import courts
-from core.validation import check_cap, format_ils, resolve_claim_amount, validated_amount
+from config import LLM_MAX_RETRIES, LLM_MAX_TOKENS, LLM_TIMEOUT_SECONDS
 from models.chat import ChatMessage, ChatRequest, ChatResponse, InterviewReply
+from services import courts
+from services.validation import check_cap, format_ils, resolve_claim_amount, validated_amount
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +40,35 @@ _ERRORS: dict[str, tuple[int, str]] = {
     "llm_unavailable": (503, "לא ניתן להתחבר לשירות כרגע. אפשר לנסות שוב בעוד מספר רגעים."),
     "llm_rate_limited": (429, "השירות עמוס כרגע. אפשר לנסות שוב בעוד מספר רגעים."),
     "llm_bad_response": (502, "התקבלה תשובה לא תקינה מהשירות. אפשר לנסות שוב."),
+    # Account problems that retrying does not fix; the user can retry once they are resolved.
+    "llm_billing": (
+        503,
+        "השירות אינו זמין כרגע בשל בעיה בחשבון השימוש במודל השפה (למשל יתרה שהסתיימה). "
+        "יש לפנות למפעיל המערכת, ואפשר לנסות שוב לאחר שהבעיה תטופל.",
+    ),
+    "llm_auth": (
+        503,
+        "השירות אינו זמין כרגע: מפתח הגישה למודל השפה אינו תקין או שאין לו הרשאה. "
+        "יש לפנות למפעיל המערכת, ואפשר לנסות שוב לאחר שהבעיה תטופל.",
+    ),
 }
 
 T = TypeVar("T", bound=BaseModel)
+
+
+def _status_error_code(error: anthropic.APIStatusError) -> str:
+    """The error code for an API error response, by the official error types (401
+    authentication, 402 billing, 403 permission, 429 rate limit or monthly spend cap).
+    The SDK does not retry 401, 402 or 403; it retries 429 as a rate limit."""
+    if error.status_code == 402 or error.type == "billing_error":
+        return "llm_billing"
+    if error.status_code == 429 and error.error_code == "enforced_spend_limit_reached":
+        return "llm_billing"  # the monthly spend cap: waiting does not help
+    if error.status_code in (401, 403):
+        return "llm_auth"
+    if error.status_code == 429:
+        return "llm_rate_limited"
+    return "llm_bad_response"
 
 
 class LLMError(Exception):
@@ -75,9 +102,15 @@ class LLM(Protocol):
 
 class AnthropicLLM:
     def __init__(
-        self, api_key: str, model: str, max_tokens: int = 8000, timeout: float = 90.0
+        self,
+        api_key: str,
+        model: str,
+        max_tokens: int = LLM_MAX_TOKENS,
+        timeout: float = LLM_TIMEOUT_SECONDS,
     ) -> None:
-        self._client = anthropic.Anthropic(api_key=api_key, timeout=timeout, max_retries=2)
+        self._client = anthropic.Anthropic(
+            api_key=api_key, timeout=timeout, max_retries=LLM_MAX_RETRIES
+        )
         self._model = model
         self._max_tokens = max_tokens
 
@@ -147,10 +180,15 @@ class AnthropicLLM:
         except anthropic.APIConnectionError as error:  # includes timeouts
             logger.warning("LLM connection error: %s", type(error).__name__)
             raise LLMError("llm_unavailable") from error
-        except anthropic.RateLimitError as error:
-            logger.warning("LLM rate limited")
-            raise LLMError("llm_rate_limited") from error
-        except anthropic.APIError as error:  # other status errors, unexpected responses
+        except anthropic.APIStatusError as error:
+            # Classified by status, error type and error code, never by the provider's
+            # message, which is not logged or shown either.
+            code = _status_error_code(error)
+            log = logger.warning if code == "llm_rate_limited" else logger.error
+            name = type(error).__name__
+            log("LLM API error: %s status=%d code=%s", name, error.status_code, code)
+            raise LLMError(code) from error
+        except anthropic.APIError as error:  # unexpected responses
             logger.error("LLM API error: %s", type(error).__name__)
             raise LLMError("llm_bad_response") from error
         logger.info(
@@ -213,9 +251,8 @@ COURT_LOOKUP = Tool(
         "assign a locality to a single court and is not a determination of jurisdiction: "
         "the user chooses among the returned courts. Call it only after the user has chosen the "
         "basis for the court and its locality, once for that locality. Courts with "
-        "reception_only=true hold no "
-        "hearings. Use official Hebrew spelling (for example קריית, not קרית); if a name is "
-        "not found, you may retry once with a corrected spelling."
+        "reception_only=true hold no hearings. Use official Hebrew spelling (for example "
+        "קריית, not קרית); if a name is not found, you may retry once with a corrected spelling."
     ),
     input_model=CourtLookupInput,
     run=lambda arguments: courts.lookup(arguments.locality),

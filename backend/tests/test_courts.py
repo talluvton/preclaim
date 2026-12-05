@@ -1,8 +1,8 @@
-"""The court lookup over the Judiciary's open data (data/small_claims_courts.json)."""
+"""The court lookup over the Judiciary's open data (resources/small_claims_courts.json)."""
 
 import json
 
-from core import courts
+from services import courts
 
 
 def test_data_file_is_well_formed() -> None:

@@ -51,15 +51,15 @@ Markdown export runs in the browser; the PDF is built in memory by the backend.
 ```
 backend/
   main.py                       app creation, CORS, error handling, routers
-  core/config.py                settings from environment variables
-  core/validation.py            deterministic rules: claim amount, monetary cap,
-                                draft checks
-  core/courts.py                court lookup over data/small_claims_courts.json
-  data/small_claims_courts.json localities, districts and small claims courts,
-                                derived from the Judiciary's open data
+  config.py                     settings from environment variables; model call
+                                settings (max tokens, timeout, retries)
+  resources/                    runtime files: the form template
+                                (sc21825-template.pdf), the court data
+                                (small_claims_courts.json, derived from the
+                                Judiciary's open data) and fonts/ (the font
+                                with its licence)
   scripts/update_court_data.py  rebuilds the court data from data.gov.il
   scripts/render_sample_pdfs.py renders synthetic sample PDFs for visual checks
-  assets/                       the form template and the font (with its licence)
   models/chat.py                conversation, request/response, interview output
   models/documents.py           ClaimDraft, review and validation results
   routes/chat.py                health, chat
@@ -70,6 +70,9 @@ backend/
   services/pdf_service.py       fills the official form template (layout, overflow,
                                 continuation and notice pages)
   services/rtl.py               visual order for right-to-left PDF text
+  services/validation.py        deterministic rules: claim amount, monetary cap,
+                                draft checks
+  services/courts.py            court lookup over resources/small_claims_courts.json
   prompts/                      interview.md, draft.md, review.md
   tests/                        test_validation.py, test_chat.py, test_llm.py,
                                 test_documents.py, test_courts.py, test_pdf.py,
@@ -100,7 +103,7 @@ history is the case.
    an unsupported amount is ignored and the user is asked to state it.
 3. One LLM call with the interview prompt and the full history. The prompt
    also receives the recorded amount and the cap status.
-4. Apply the claim-amount rules (`core/validation.py`).
+4. Apply the claim-amount rules (`services/validation.py`).
 5. Apply the monetary cap.
 6. Report readiness only when the LLM judges the case ready and a valid,
    settled claim amount exists.
@@ -141,10 +144,11 @@ history is the case.
 
 ## 5. Monetary cap
 
-- ₪39,900, effective 2026-01-01, verified by the project owner. Sources:
+- ₪39,900, effective 2026-01-01, verified by the project owner on 2026-12-02. Sources:
   - https://www.gov.il/BlobFolder/generalpage/fees_3/he/8869-11-19_fees_scf1126.pdf
-  - https://www.gov.il/he/service/filing_a_small_claim
-- Defined once in `core/validation.py`; update it when the cap changes.
+    (primary: the Ministry of Justice notice on the small claims amount)
+  - https://www.gov.il/he/service/filing_a_small_claim (the gov.il service page)
+- Defined once in `services/validation.py`; update it when the cap changes.
 - An amount above the cap shows a fixed Hebrew notice with two options:
   update the amount, or continue with a warning. The acknowledgement applies
   only to that exact amount and resets when the amount changes. The system
@@ -173,7 +177,8 @@ Flow:
    give; attachments only for evidence the user said they have.
 3. Deterministic checks, then one LLM review.
 4. If blocking issues exist: one repair (the draft prompt with the current
-   draft and the issues), then the deterministic checks and a final review.
+   draft and the blocking issues only), then the deterministic checks and a
+   final review; warnings are not sent to the repair and stay in the results.
    No further repairs.
 5. Return the draft with its completeness, the remaining issues, and whether
    it passed the checks. Completeness is determined by the backend: a draft
@@ -190,11 +195,17 @@ kind that is never guessed); the narrative `factual_background`,
 `cause_of_action` and `requested_relief`; and `appendices`. It adds the form's
 own fields: `additional_demand`, `witnesses`, `claims_last_year`, the court
 choice (`court_basis`, `court_locality`, `court`) and the hearing preference.
-The claim amount is not a draft field: every rendering takes the validated
-amount. Narrative paragraphs are separated by blank lines and numbered by
-the renderers, as the form's numbered "נימוקי התביעה" (facts, then grounds,
-then relief). Signatures, signing dates, declarations and the case number
-have no field and are never filled.
+The claim amount is not a draft field. A draft keeps the validated amount it
+was created with (`DraftResponse.check.claim_amount`), and the preview, the
+Markdown and the PDF of that draft show it, so the document agrees with its own
+text; when the conversation's amount changes later, the draft is reported as
+outdated with both amounts, the quality checks compare it with the current
+amount, and a new draft takes the current amount. Narrative paragraphs are
+separated by blank lines and numbered by the renderers, as the form's numbered
+"נימוקי התביעה" (facts, then grounds, then relief). Signing dates and the case
+number have no field and are never filled. `claims_last_year` is one field;
+with several plaintiffs it holds the first plaintiff's count, an application
+convention rather than a verified rule of the form.
 
 Required details (as on the form): the plaintiff's first and last name, ID
 type and number, street, locality and mobile phone; the defendant's kind,
@@ -206,7 +217,7 @@ defendant's ID number (warnings). Everything else is optional.
 ### Court lookup tool
 
 `lookup_small_claims_court` is a deterministic tool the interview model may
-call. It looks a locality up in `data/small_claims_courts.json`, derived from
+call. It looks a locality up in `resources/small_claims_courts.json`, derived from
 two official datasets on data.gov.il (localities by judicial district for
 small claims, and the courts registry), joined on the Hebrew district name.
 The data maps a locality to a district, not to one court, so the tool returns
@@ -225,9 +236,13 @@ Two separate kinds of check. Together they cover structure, factual
 consistency with the conversation, and content quality. They are **not**
 legal verification and never guarantee legal correctness.
 
-- **Deterministic checks (Python):** non-blank narrative sections; missing
+- **Deterministic checks (Python):** a sum in the requested relief larger than
+  the claim amount is a warning (it may be the price before a partial refund;
+  whether it is the requested total is left to the AI review, as is a wrong
+  total smaller than the claim amount); non-blank narrative sections; missing
   required form details (listed as missing, not as issues); warnings for a
-  missing plaintiff email or defendant ID number; the court choice against
+  missing plaintiff email or defendant ID number (named for the defendant's
+  type, e.g. ח״פ, מספר עמותה or מספר עוסק); the court choice against
   the official data, each a separate warning (unknown locality, a court in
   none of an ambiguous locality's districts, a district mismatch, a court not
   in the official list, a reception-only location); the relief
@@ -271,8 +286,14 @@ legal advice.
 ## 8. Errors and logging
 
 - Every error returns a Hebrew message. LLM failures map to clear statuses:
-  not configured, unavailable, rate limited, or bad response (including
-  refusal, truncation, and invalid structured output after one retry).
+  not configured, unavailable (connection errors and timeouts), rate limited,
+  billing (402, or the monthly spend cap), authentication or permission
+  (401, 403), or bad response (server errors, refusal, truncation, and
+  invalid structured output after one retry). They are classified by status,
+  error type and error code, never by the provider's message, which is not
+  logged or shown. The SDK retries only rate limits, timeouts and server
+  errors; nothing in the application retries a failed call, and the user can
+  retry once the problem is resolved.
 - Logs contain only event names, counts, flags, latency and token usage —
   never message text, personal details, amounts tied to people, or secrets.
 
@@ -310,24 +331,48 @@ legal advice.
 - PDF (`POST /api/export/pdf`): the official form template filled in by the
   backend (`services/pdf_service.py`), with reportlab drawing an overlay at
   coordinates measured from the template and pypdf merging it. The backend
-  recomputes the amount, the cap and the deterministic checks; the client
-  sends only three flags it alone knows (the AI review is current, it found
-  blocking issues, the conversation continued). When there is anything to
-  report, a notice page comes first ("הערות לטיוטה", stating that it is for the
-  user's review only and is not part of the form): the status labels, the
-  missing details, and every deterministic finding, blocking and warning.
+  recomputes both amounts (the draft's, printed, and the conversation's, used
+  by the checks; both re-checked against the user's messages), the cap and the
+  deterministic checks. The client sends only what it alone knows: the current
+  AI review findings for this exact text (or null when none is current, so no
+  stale finding is listed), whether the conversation continued, and whether the
+  user approved the textual signature. When there is anything to report, a
+  notice page comes first ("הערות לטיוטה", stating that it is for the user's
+  review only and is not part of the form): the status lines (checks not run on
+  this version, missing details, unresolved issues, over cap, outdated, a
+  changed amount, a signature that could not be added), the missing details,
+  and every current finding of both checks, blocking and warnings, each message
+  once. The page 1 header holds the court's short designation (the form already
+  prints "בית המשפט לתביעות קטנות ב"); page 7 holds the full name.
+- Textual signature: only when the user ticks the approval, which names the
+  first plaintiff's full name and ID number and the three signature places
+  (pages 5, 7 and 9). The approval belongs to the exact draft object, so any
+  edit cancels it, and it is never stored. The backend builds the text from
+  the submitted draft; a missing detail, a placeholder, or text that does not
+  fit one line leaves the places blank and adds a notice line. Dates are never
+  filled. It is a typed name, not a digital or legally verified signature.
   Nothing is cut: a field that does not fit at 10pt or 9pt shows "ראו דף
   המשך" and continues on continuation pages appended after page 9 (so the
   form's "עמוד X מתוך 9" footers stay right); the reasons, documents and
   witnesses lists move there as a whole; parties beyond the form's two slots
   per table continue there and the form's "attached" box is ticked; a
-  defendant of unknown kind is placed only there, with a note. Hebrew is
+  defendant of unknown kind is placed only there, with a note. The form puts
+  individual defendants (page 2) before organizations (page 3), so with
+  several defendants each slot is captioned with the defendant's number in
+  the claim ("הנתבע/ת 2 בכתב התביעה"), the draft's order. Hebrew is
   drawn in visual order by `services/rtl.py` (python-bidi's resolved levels,
   read from its debug output, plus reordering and bracket mirroring).
-- Session v2 (`preclaim-session-v2`): a v1 session is upgraded once, keeping
-  the conversation, the claim amount, the cap state and the unsent input;
-  the old draft and its results are dropped and readiness is reset, to be
-  reassessed under the new interview requirements.
+- One operation at a time: a chat turn, draft generation, a quality check or a
+  PDF export (`busy` in `ChatInterface`); the others, and "תביעה חדשה", are
+  disabled meanwhile, and typing is locked while a reply is pending. Requests
+  have time limits (chat and review 180 s, draft 360 s, validation 30 s, PDF
+  60 s) and are never retried automatically; a failed or timed-out chat
+  message returns to the input for the user to resend.
+- The stored session is shape-checked field by field (parties, enum values,
+  the court choice, hearing preferences, the claims count, and the check and
+  review results); anything unexpected starts a new claim.
+- The stored session (`preclaim-session-v2`) is shape-checked field by field
+  on restore; anything unexpected starts a new claim.
 
 ## 10. Testing and evaluation
 
@@ -379,12 +424,10 @@ are deferred to M5.
    Hebrew errors (the unsent message is restored), the over-cap notice with
    "update" and "continue" options, and readiness shown with a disabled draft
    button. Verified with lint, typecheck, build, the backend tests, and a
-   check against the real backend (CORS, RTL page, over-cap response). Open
-   for M5: the backend cap notice addresses the user in the masculine
-   singular, unlike the gender-neutral interview messages.
+   check against the real backend (CORS, RTL page, over-cap response).
 3. **M3 — Drafting and QA (complete).** `ClaimDraft` with the six sections
    as plain Hebrew text (`models/documents.py`); `draft.md` and `review.md`
-   prompts; deterministic draft checks in `core/validation.py` (blank
+   prompts; deterministic draft checks in `services/validation.py` (blank
    sections, the claim amount in the relief or an amount placeholder, sums
    with a currency marker that the user never wrote, `[להשלים: …]`
    placeholders, the acknowledged over-cap label); `services/document_service.py`
@@ -479,7 +522,7 @@ are deferred to M5.
    with export.
    After M4: session-scoped persistence in sessionStorage (see section 9),
    so a page refresh keeps the current claim.
-5. **M5 — Evaluation and polish.** Tests for the drafting and export
+5. **M5 — Evaluation and polish (complete).** Tests for the drafting and export
    safeguards, the live interview and drafting evals with transcript review,
    prompt tuning, a final code review, an RTL pass, and a README with
    Windows setup.
@@ -488,7 +531,7 @@ are deferred to M5.
    court lookup tool and its data, the updated interview, draft and review
    prompts, the extended deterministic checks, the filled-form PDF with
    continuation and notice pages, the shared outline for the preview and
-   Markdown, the editor for parties and form fields, and the session upgrade.
+   Markdown, and the editor for parties and form fields.
    Acceptance: the air-conditioner and a two-plaintiff company scenario run
    end to end live (interview, lookup, draft, PDF); every applicable form
    field appears consistently in the preview, Markdown and PDF; nothing is
@@ -496,6 +539,43 @@ are deferred to M5.
    signature or date is filled; representative PDFs (short, long with
    continuation pages, multiple parties, missing details) are checked
    visually.
+
+7. **M7 — Pre-submission fixes.** The draft keeps its own amount in every
+   rendering and reports a later change; AI review findings in the PDF notice;
+   required, recommended and optional details told apart consistently in the
+   prompts; readable, plain-Hebrew interview messages (one question or option
+   per line); edited-draft findings that ask to verify rather than delete; the
+   first plaintiff's claims count; the optional textual signature; party cards
+   in the preview; the court's short name in the page 1 header; one operation
+   at a time in the frontend; request time limits; a stricter stored-session
+   check. Then: each defendant labelled with its number in the claim on the form's
+   pages (individuals and organizations are on different pages); the missing-ID
+   warning named for the defendant's type; a clearer cause-of-action section;
+   a confirmation before regenerating an edited draft; the chat kept at its
+   bottom across layout changes; billing and authentication errors told apart;
+   focused, related questions per interview turn; and the repair given only
+   the blocking issues (warnings often cannot be fixed without inventing
+   details, and they stay in the final results). Finally: an interview reply
+   is limited so that, with the application's amount-clarification note, it
+   always fits the message limit of the next request (a longer reply is
+   invalid output, never truncated); and a flatter backend layout (`core/`
+   folded into `config.py` and `services/`, the runtime files in
+   `resources/`).
+
+8. **M8 — Docker.** Two containers under Docker Compose (`compose.yaml`), so
+   the application runs on Windows, macOS and Linux without installing Python,
+   uv or Node.js: the backend (Python 3.12, `uv sync --locked --no-dev`,
+   Uvicorn with the application factory, port 8000) and the frontend (Node 22,
+   `npm ci`, the Next.js production build, port 3000; a build stage and a
+   runtime stage). The browser still calls the backend directly at
+   `http://localhost:8000`, a build argument because Next.js inlines
+   `NEXT_PUBLIC_API_URL` at build time; the default CORS origin already
+   matches. `backend/.env` is passed to the backend container at runtime only,
+   never copied into an image (`.dockerignore`). Ports are published on
+   127.0.0.1, the backend has a health check, and the frontend starts once the
+   backend is healthy. `scripts/` holds thin start and stop wrappers for
+   Windows (PowerShell) and for macOS and Linux (`sh`). The non-Docker setup
+   stays for development.
 
 ## 12. Acceptance criteria
 

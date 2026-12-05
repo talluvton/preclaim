@@ -5,8 +5,17 @@ import { CaseSummary } from "@/components/CaseSummary";
 import { ChatComposer } from "@/components/ChatComposer";
 import { DraftView } from "@/components/DraftView";
 import { MessageList } from "@/components/MessageList";
+import { formatIls } from "@/lib/format";
+import { downloadBlob } from "@/lib/markdown";
 import { clearSession, loadSession, saveSession } from "@/lib/session";
-import { ApiError, generateDraft, reviewDraft, sendChat, validateDraft } from "@/services/api";
+import {
+  ApiError,
+  exportPdf,
+  generateDraft,
+  reviewDraft,
+  sendChat,
+  validateDraft,
+} from "@/services/api";
 import type { CapInfo, ChatMessage } from "@/types/chat";
 import type {
   ClaimDraft,
@@ -21,6 +30,9 @@ interface AiReview {
   issues: DraftIssue[];
   messageCount: number;
 }
+
+/** One operation at a time: a chat turn, draft generation, a quality check or a PDF export. */
+type Operation = "chat" | "draft" | "check" | "export";
 
 const UNEXPECTED_ERROR = "אירעה שגיאה בלתי צפויה. אפשר לנסות שוב.";
 
@@ -37,7 +49,7 @@ export function ChatInterface() {
   const [cap, setCap] = useState<CapInfo | null>(saved?.cap ?? null);
   const [ready, setReady] = useState(saved?.ready ?? false);
   const [input, setInput] = useState(saved?.input ?? "");
-  const [pending, setPending] = useState(false);
+  const [busy, setBusy] = useState<Operation | null>(null);
   const [error, setError] = useState<string | null>(null);
   // `draft` is the generation result; `claim` is the current text, including the user's edits.
   const [draft, setDraft] = useState<DraftResponse | null>(saved?.draft ?? null);
@@ -55,18 +67,29 @@ export function ChatInterface() {
   const [edited, setEdited] = useState(saved?.edited ?? false);
   // The conversation length the draft reflects.
   const [draftMessageCount, setDraftMessageCount] = useState(saved?.draftMessageCount ?? 0);
-  const [drafting, setDrafting] = useState(false);
-  const [checking, setChecking] = useState(false);
   const [view, setView] = useState<"chat" | "draft">(saved?.draft ? saved.view : "chat");
-  const pendingRef = useRef(false); // blocks a second request before React re-renders
-  const checkingRef = useRef(false);
+  const busyRef = useRef<Operation | null>(null); // blocks a second operation before React re-renders
   const editVersion = useRef(0); // discards results for text that changed meanwhile
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  const pending = busy === "chat";
+  const drafting = busy === "draft";
+  const checking = busy === "check";
 
   const capAcknowledged = cap?.status === "exceeds" && capAckAmount === claimAmount;
   const showCapNotice = cap?.status === "exceeds" && !capAcknowledged && cap.notice_he;
   // The conversation continued after the draft was created.
   const draftOutdated = draft !== null && messages.length > draftMessageCount;
+  // The draft keeps the amount it was created with: its text states that amount, so the
+  // preview and both exports show it too. A later change in the conversation is reported,
+  // never applied silently; a new draft takes the current amount.
+  const documentAmount = draft?.check.claim_amount ?? null;
+  const amountChanged = draft !== null && !sameAmount(documentAmount, claimAmount);
+  const amountNote = amountChanged
+    ? `סכום התביעה בשיחה (${claimAmount ? formatIls(claimAmount) : "לא נקבע"}) שונה מהסכום שבטיוטה (${
+        documentAmount ? formatIls(documentAmount) : "לא נקבע"
+      }). יש ליצור טיוטה חדשה כדי לעדכן אותה.`
+    : null;
   // Results count only for the conversation they checked (edits clear them; see editClaim).
   // A result that arrives after the conversation changed is therefore never current.
   const currentCheck = check && check.messageCount === messages.length ? check.result : null;
@@ -90,6 +113,19 @@ export function ChatInterface() {
     if (unresolved) labels.push("בבדיקת האיכות נמצאו נושאים שלא נפתרו.");
     if (draft.check.over_cap) labels.push("סכום התביעה עולה על תקרת התביעות הקטנות.");
     if (draftOutdated) labels.push("ייתכן שהטיוטה אינה משקפת את עדכוני השיחה האחרונים.");
+    if (amountNote) labels.push(amountNote);
+  }
+
+  function start(operation: Operation): boolean {
+    if (busyRef.current) return false;
+    busyRef.current = operation;
+    setBusy(operation);
+    return true;
+  }
+
+  function finish() {
+    busyRef.current = null;
+    setBusy(null);
   }
 
   // Save completed state only. While a chat reply is pending, the conversation is saved
@@ -138,15 +174,13 @@ export function ChatInterface() {
 
   async function send() {
     const text = input.trim();
-    if (!text || pendingRef.current) return;
-    pendingRef.current = true;
+    if (!text || !start("chat")) return;
 
     const previous = messages;
     const conversation: ChatMessage[] = [...previous, { role: "user", content: text }];
     setMessages(conversation);
     clearInput();
     setError(null);
-    setPending(true);
 
     try {
       const response = await sendChat({
@@ -161,26 +195,23 @@ export function ChatInterface() {
       // The acknowledgement holds only while the backend confirms it for this exact amount.
       setCapAckAmount(response.cap.acknowledged ? response.claim_amount : null);
     } catch (err) {
-      // Restore the message so the user can send it again, unless the user has
-      // already typed something new while the request was in flight.
+      // Restore the message so the user can send it again (typing is locked meanwhile).
       setMessages(previous);
-      setInput((current) => (current.trim() ? current : text));
+      setInput(text);
       setError(err instanceof ApiError ? err.message : UNEXPECTED_ERROR);
     } finally {
-      pendingRef.current = false;
-      setPending(false);
+      finish();
       inputRef.current?.focus();
     }
   }
 
   async function createDraft(incomplete: boolean) {
-    if (pendingRef.current || messages.length === 0) return;
-    if (edited && !window.confirm("יצירת טיוטה חדשה תחליף את השינויים שבוצעו בטיוטה. להמשיך?")) {
+    if (busyRef.current || messages.length === 0) return;
+    if (edited && !window.confirm("יצירת הטיוטה מחדש תתבסס על המידע בשיחה ותחליף את השינויים שביצעת ידנית בטיוטה. האם להמשיך?")) {
       return;
     }
-    pendingRef.current = true;
+    if (!start("draft")) return;
     setError(null);
-    setDrafting(true);
     setView("draft");
 
     try {
@@ -202,8 +233,7 @@ export function ChatInterface() {
       setError(err instanceof ApiError ? err.message : UNEXPECTED_ERROR);
       if (!draft) setView("chat");
     } finally {
-      pendingRef.current = false;
-      setDrafting(false);
+      finish();
     }
   }
 
@@ -214,10 +244,24 @@ export function ChatInterface() {
     incomplete: false,
     draft: claim,
     edited,
-    review_current: currentReview !== null,
-    review_blocking: blocking(currentReview?.issues),
+    draft_amount: documentAmount,
+    review_issues: currentReview?.issues ?? null,
     conversation_changed: draftOutdated,
+    sign: false, // set by DocumentDownload when the user approves the textual signature
   };
+
+  /** The PDF of the exact request built at the click; returns an error message, if any. */
+  async function downloadPdf(request: ExportRequest): Promise<string | null> {
+    if (!start("export")) return null;
+    try {
+      downloadBlob(await exportPdf(request), "טיוטת-כתב-תביעה.pdf");
+      return null;
+    } catch (err) {
+      return err instanceof ApiError ? err.message : "לא ניתן היה ליצור את קובץ ה-PDF. אפשר לנסות שוב.";
+    } finally {
+      finish();
+    }
+  }
 
   function editClaim(next: ClaimDraft) {
     if (!claim) return;
@@ -234,48 +278,54 @@ export function ChatInterface() {
    * only at the user's request. The draft itself is never changed.
    */
   async function runQualityCheck() {
-    if (!claim || checkingRef.current) return;
-    checkingRef.current = true;
+    if (!claim || !start("check")) return;
     const version = editVersion.current;
     const messageCount = messages.length;
     const request = {
       messages,
       claim_amount: claimAmount,
       cap_ack_amount: capAckAmount,
+      // Whether the user asked for a partial draft is not kept after generation (and
+      // `check.complete` cannot tell it apart from a draft with missing details). The
+      // review ignores placeholders either way.
       incomplete: false,
       draft: claim,
       edited,
     };
-    setChecking(true);
     setError(null);
     // A failed request must not leave an earlier result looking like this run's result.
     setCheck(null);
     setAiReview(null);
     setCheckError(null);
 
-    const [validation, review] = await Promise.allSettled([
-      validateDraft(request),
-      reviewDraft(request),
-    ]);
-    // Results for text that changed meanwhile are dropped; results for a conversation that
-    // changed meanwhile keep their message count and are therefore never shown as current.
-    if (version === editVersion.current) {
-      if (validation.status === "fulfilled") setCheck({ result: validation.value, messageCount });
-      if (review.status === "fulfilled") {
-        setAiReview({ issues: review.value.issues, messageCount });
+    try {
+      const [validation, review] = await Promise.allSettled([
+        validateDraft(request),
+        reviewDraft(request),
+      ]);
+      // Results for text that changed meanwhile are dropped; results for a conversation
+      // that changed meanwhile keep their message count and are never shown as current.
+      if (version === editVersion.current) {
+        if (validation.status === "fulfilled") {
+          setCheck({ result: validation.value, messageCount });
+        }
+        if (review.status === "fulfilled") {
+          setAiReview({ issues: review.value.issues, messageCount });
+        }
+        const failed = [validation, review].find((outcome) => outcome.status === "rejected");
+        if (failed) {
+          const reason =
+            failed.reason instanceof ApiError ? failed.reason.message : UNEXPECTED_ERROR;
+          setCheckError({ message: reason, messageCount });
+        }
       }
-      const failed = [validation, review].find((outcome) => outcome.status === "rejected");
-      if (failed) {
-        const reason = failed.reason instanceof ApiError ? failed.reason.message : UNEXPECTED_ERROR;
-        setCheckError({ message: reason, messageCount });
-      }
+    } finally {
+      finish();
     }
-    checkingRef.current = false;
-    setChecking(false);
   }
 
   function reset() {
-    if (pendingRef.current) return;
+    if (busyRef.current) return;
     if (messages.length > 0 && !window.confirm("להתחיל תביעה חדשה? השיחה והטיוטה יימחקו.")) return;
     setMessages([]);
     setClaimAmount(null);
@@ -313,7 +363,7 @@ export function ChatInterface() {
           hasConversation={messages.length > 0}
           hasDraft={draft !== null}
           draftOutdated={draftOutdated}
-          busy={pending || drafting}
+          busy={busy !== null}
           onDraft={createDraft}
           onReset={reset}
         />
@@ -354,8 +404,12 @@ export function ChatInterface() {
           <DraftView
             result={draft}
             claim={claim}
-            claimAmount={claimAmount}
+            claimAmount={documentAmount}
+            amountNote={amountNote}
             exportRequest={exportRequest}
+            onDownloadPdf={downloadPdf}
+            busy={busy !== null}
+            exporting={busy === "export"}
             check={currentCheck}
             reviewIssues={currentReview?.issues ?? null}
             checkError={currentCheckError}
@@ -389,11 +443,16 @@ export function ChatInterface() {
             value={input}
             onChange={setInput}
             onSend={send}
-            disabled={pending || drafting}
+            disabled={busy !== null}
             inputRef={inputRef}
           />
         )}
       </section>
     </div>
   );
+}
+
+/** Amounts arrive as decimal strings ("3200", "3200.50"); compare their values. */
+function sameAmount(a: string | null, b: string | null): boolean {
+  return a === null || b === null ? a === b : Number(a) === Number(b);
 }

@@ -1,4 +1,4 @@
-"""Interview endpoints. Logic lives in services/ and core/."""
+"""Interview endpoints. Logic lives in services/."""
 
 from fastapi import APIRouter, Request
 

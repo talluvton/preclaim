@@ -56,7 +56,9 @@ export function ClaimEditor({ claim, claimAmount, onChange }: Props) {
       <Group title="סכום התביעה">
         <p className="text-[15px] text-slate-900">
           {claimAmount ? formatIls(claimAmount) : "טרם נקבע"}{" "}
-          <span className="text-xs text-slate-500">(משתנה דרך השיחה)</span>
+          <span className="text-xs text-slate-500">
+            (נקבע ביצירת הטיוטה; שינוי בסכום נעשה בשיחה וביצירת טיוטה חדשה)
+          </span>
         </p>
         <fieldset className="mt-3">
           <legend className="mb-1 text-sm text-slate-600">דרישה נוספת מהנתבע (רשות)</legend>
@@ -93,7 +95,13 @@ export function ClaimEditor({ claim, claimAmount, onChange }: Props) {
       </Group>
 
       <Group title="שאלות נוספות">
-        <Field label="כמה תביעות קטנות הוגשו בשנה האחרונה?">
+        <Field
+          label={
+            claim.plaintiffs.length > 1
+              ? "כמה תביעות קטנות הגיש/ה התובע/ת הראשון/ה בשנה האחרונה?"
+              : "כמה תביעות קטנות הוגשו בשנה האחרונה?"
+          }
+        >
           <input
             type="number"
             min={0}

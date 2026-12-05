@@ -15,8 +15,12 @@ import type {
 interface Props {
   result: DraftResponse | null;
   claim: ClaimDraft | null; // the latest text, including the user's edits
-  claimAmount: string | null; // the validated amount (not a draft field)
+  claimAmount: string | null; // the amount the draft was created with (not a draft field)
+  amountNote: string | null; // the conversation's amount now differs from the draft's
   exportRequest: ExportRequest | null; // what the PDF export sends
+  onDownloadPdf: (request: ExportRequest) => Promise<string | null>;
+  busy: boolean; // any operation is running
+  exporting: boolean;
   check: DraftCheck | null;
   reviewIssues: DraftIssue[] | null; // AI review of the current text; null if none is current
   checkError: string | null; // why the last quality check of the current text did not complete
@@ -54,7 +58,9 @@ export function DraftView(props: Props) {
           reviewIssues={props.reviewIssues}
           checkError={props.checkError}
           outdated={props.outdated}
+          amountNote={props.amountNote}
           checking={props.checking}
+          busy={props.busy}
           onQualityCheck={props.onQualityCheck}
         />
 
@@ -81,7 +87,13 @@ export function DraftView(props: Props) {
             ))}
           </div>
           {props.exportRequest && (
-            <DocumentDownload request={props.exportRequest} labels={props.labels} />
+            <DocumentDownload
+              request={props.exportRequest}
+              labels={props.labels}
+              onDownloadPdf={props.onDownloadPdf}
+              busy={props.busy}
+              exporting={props.exporting}
+            />
           )}
         </div>
 

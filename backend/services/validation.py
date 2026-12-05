@@ -16,20 +16,15 @@ import datetime as dt
 import re
 from decimal import Decimal
 
-from core import courts
 from models.chat import AmountNote, CapInfo, InterviewReply
-from models.documents import ClaimDraft, DraftCheck, DraftIssue
+from models.documents import ClaimDraft, DraftCheck, DraftIssue, Party
+from services import courts
 
-# Verified against two official Israeli government sources (confirmed by the
-# project owner on 2026-12-02). Update these constants when the cap changes.
+# Verified against two official Israeli government sources, listed in
+# docs/implementation-plan.md (section 5; confirmed by the project owner on 2026-12-02).
+# Update these constants when the cap changes.
 CAP_AMOUNT = Decimal("39900")
 CAP_EFFECTIVE_FROM = dt.date(2026, 1, 1)
-CAP_SOURCES = (
-    # Primary: Ministry of Justice notice on the small-claims amount.
-    "https://www.gov.il/BlobFolder/generalpage/fees_3/he/8869-11-19_fees_scf1126.pdf",
-    # Secondary: gov.il service page for filing a small claim.
-    "https://www.gov.il/he/service/filing_a_small_claim",
-)
 
 _CANONICAL_AMOUNT = re.compile(r"\d+(?:\.\d{1,2})?")
 
@@ -180,21 +175,29 @@ def check_draft(
             )
         )
 
+    # Sums other than the claim amount are warnings only: whether a sum is the requested
+    # total or, say, the price paid before a partial refund is for the AI review to judge.
     stated = set().union(*(numbers_in_text(text) for text in user_messages))
     reported: set[tuple[str, Decimal]] = set()
     for key, text in texts:
         for m in _MONEY.finditer(text):
             value = Decimal((m["before"] or m["after"]).replace(",", ""))
-            if value != amount and value not in stated and (key, value) not in reported:
-                reported.add((key, value))
-                issues.append(
-                    _issue(
-                        key,
-                        "warning",
-                        f"הסכום {format_ils(value)} לא צוין במפורש בהודעות המשתמש. "
-                        "יש לוודא שהוא תואם לפרטי השיחה.",
-                    )
+            if value == amount or (key, value) in reported:
+                continue
+            if key == "requested_relief" and amount is not None and value > amount:
+                message = (
+                    f"בסעד המבוקש מופיע הסכום {format_ils(value)}, הגבוה מסכום התביעה "
+                    f"({format_ils(amount)}). יש לוודא שהסכום המבוקש הוא סכום התביעה."
                 )
+            elif value not in stated:
+                message = (
+                    f"הסכום {format_ils(value)} לא צוין במפורש בהודעות המשתמש. "
+                    "יש לוודא שהוא תואם לפרטי השיחה."
+                )
+            else:
+                continue
+            reported.add((key, value))
+            issues.append(_issue(key, "warning", message))
 
     issues += _party_warnings(draft) + _court_warnings(draft)
 
@@ -302,15 +305,37 @@ def _party_warnings(draft: ClaimDraft) -> list[DraftIssue]:
                 _issue(
                     "parties",
                     "warning",
-                    f"לא צוין מספר הזיהוי של {who}. אפשר להגיש בלעדיו, אבל מומלץ לאתר אותו "
-                    "(למשל ח״פ של חברה ברשם החברות) ולהשלים.",
+                    f"לא צוין {_id_name(d)} של {who}. אפשר להגיש בלעדיו, אבל מומלץ "
+                    f"{_id_hint(d)} ולהשלים.",
                 )
             )
     return issues
 
 
+def _id_name(party: Party) -> str:
+    """The defendant's identification number, named for its type."""
+    if party.kind == "organization" and party.id_type == "company":
+        return "מספר החברה (ח״פ)"
+    if party.kind == "organization" and party.id_type == "association":
+        return "מספר העמותה"
+    if party.kind == "individual" and party.id_type == "business_number":
+        return "מספר העוסק"
+    if party.kind == "individual" and party.id_type in ("id_card", "passport"):
+        return "מספר תעודת הזהות או הדרכון"
+    return "מספר הזיהוי"
+
+
+def _id_hint(party: Party) -> str:
+    """Where such a number is usually found; nothing specific when the type is unknown."""
+    if party.kind == "organization" and party.id_type in ("company", "association"):
+        return "לאתר אותו באתר תאגידים ברשת של רשות התאגידים"
+    if party.kind == "individual" and party.id_type == "business_number":
+        return "לאתר אותו בחשבונית או בקבלה מהעסק"
+    return "לאתר אותו"
+
+
 def _court_warnings(draft: ClaimDraft) -> list[DraftIssue]:
-    """The court selection against the Judiciary's open data (core/courts.py).
+    """The court selection against the Judiciary's open data (services/courts.py).
 
     Warnings only: the data assigns localities to districts, not to courts, and is not a
     determination of jurisdiction. A deferred selection is reported as missing instead.

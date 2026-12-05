@@ -13,17 +13,45 @@ interface Props {
 }
 
 export function MessageList({ messages, pending }: Props) {
-  const endRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLOListElement>(null);
+  const atBottom = useRef(true); // false once the user scrolls up to read earlier messages
 
+  // A new message or a change in the pending indicator: go to the very bottom of this
+  // panel (never the page), bottom padding included.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    atBottom.current = true;
+    scrollToBottom(listRef.current);
   }, [messages, pending]);
+
+  // The panel's height also changes after a message arrives (the composer grows and shrinks
+  // with its text, notices appear), and so can the messages' layout. Follow every such change
+  // while the user is at the bottom, so the end of the conversation stays in view.
+  useEffect(() => {
+    const list = listRef.current;
+    const content = contentRef.current;
+    if (!list || !content) return;
+    const observer = new ResizeObserver(() => {
+      if (atBottom.current) scrollToBottom(list);
+    });
+    observer.observe(list);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     // `relative` makes this the containing block of the absolutely positioned sr-only labels,
     // so they are clipped here instead of extending the page and adding a page scrollbar.
-    <div className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-6" aria-live="polite">
-      <ol className="mx-auto flex max-w-3xl flex-col gap-4">
+    <div
+      ref={listRef}
+      className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-6"
+      aria-live="polite"
+      onScroll={(event) => {
+        const list = event.currentTarget;
+        atBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 2;
+      }}
+    >
+      <ol ref={contentRef} className="mx-auto flex max-w-3xl flex-col gap-4">
         {/* The welcome message is shown only; the conversation sent to the backend starts with the user. */}
         <Bubble role="assistant" content={WELCOME} />
         {messages.map((message, index) => (
@@ -43,9 +71,13 @@ export function MessageList({ messages, pending }: Props) {
           </li>
         )}
       </ol>
-      <div ref={endRef} />
     </div>
   );
+}
+
+/** Instant, so no animation can end short of a bottom that moved meanwhile. */
+function scrollToBottom(list: HTMLElement | null) {
+  if (list) list.scrollTop = list.scrollHeight;
 }
 
 function Bubble({ role, content }: ChatMessage) {

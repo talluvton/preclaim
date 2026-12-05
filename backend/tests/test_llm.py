@@ -132,6 +132,67 @@ def test_api_errors_are_mapped(exception: Exception, code: str, status: int) -> 
     assert error.value.message_he
 
 
+PROVIDER_TEXT = "provider detail sk-ant-secret"  # must never reach the user or the logs
+
+
+def _error_body(error_type: str, error_code: str | None = None) -> dict:
+    """An API error body in the documented shape."""
+    error = {"type": error_type, "message": PROVIDER_TEXT}
+    if error_code:
+        error["details"] = {"error_code": error_code}
+    return {"type": "error", "error": error}
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type", "error_code", "code"),
+    [
+        (402, "billing_error", None, "llm_billing"),
+        (429, "rate_limit_error", "enforced_spend_limit_reached", "llm_billing"),
+        (401, "authentication_error", None, "llm_auth"),
+        (403, "permission_error", None, "llm_auth"),
+        (429, "rate_limit_error", None, "llm_rate_limited"),
+        (529, "overloaded_error", None, "llm_bad_response"),
+    ],
+)
+def test_account_errors_are_told_apart_without_provider_details(
+    caplog, status: int, error_type: str, error_code: str | None, code: str
+) -> None:
+    caplog.set_level(logging.INFO)
+    body = _error_body(error_type, error_code)
+    response = httpx.Response(status, request=_REQUEST, json=body)
+    exception = anthropic.Anthropic(api_key="test-key")._make_status_error(
+        PROVIDER_TEXT, body=body, response=response
+    )
+    llm, calls = _llm(exception)
+    with pytest.raises(LLMError) as error:
+        llm.parse("system", MESSAGES, InterviewReply)
+    assert error.value.code == code and len(calls) == 1
+    assert PROVIDER_TEXT not in error.value.message_he and PROVIDER_TEXT not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type"), [(402, "billing_error"), (401, "authentication_error")]
+)
+def test_the_sdk_does_not_retry_billing_or_authentication_errors(
+    status: int, error_type: str
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(status, json=_error_body(error_type))
+
+    llm = AnthropicLLM(api_key="test-key", model="test-model")
+    # The application's own client and retry policy, on a mock transport.
+    llm._client = llm._client.with_options(
+        http_client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    assert llm._client.max_retries > 0  # retries are on; these errors are just not retried
+    with pytest.raises(LLMError):
+        llm.parse("system", MESSAGES, InterviewReply)
+    assert len(requests) == 1
+
+
 def test_tool_results_are_returned_and_the_call_continues(caplog) -> None:
     caplog.set_level(logging.INFO)
     llm, calls = _llm(_tool_use("באר שבע"), _response(parsed=reply()))

@@ -14,6 +14,7 @@ import {
 /** One part of the document: labelled rows, and/or numbered items starting at `start`. */
 export interface OutlineSection {
   title: string;
+  group?: "plaintiffs" | "defendants"; // a party's details (the preview shows them as cards)
   rows?: [label: string, value: string][];
   items?: string[];
   start?: number;
@@ -21,6 +22,14 @@ export interface OutlineSection {
 }
 
 const NOT_GIVEN = "לא צוין";
+
+/** The form has one claims-count field; with several plaintiffs it is the first one's
+ * (an application convention, not a rule of the form). */
+export function claimsCountLabel(claim: ClaimDraft): string {
+  return claim.plaintiffs.length > 1
+    ? "מספר התביעות הקטנות שהגיש/ה התובע/ת הראשון/ה בשנה האחרונה"
+    : "מספר התביעות הקטנות שהוגשו בשנה האחרונה";
+}
 
 /**
  * The statement of claim in the order of the official form (טופס 114), shared by the
@@ -36,12 +45,14 @@ export function claimOutline(claim: ClaimDraft, claimAmount: string | null): Out
   claim.plaintiffs.forEach((party, i) =>
     sections.push({
       title: many(claim.plaintiffs) ? `פרטי התובע/ת ${i + 1}` : "פרטי התובע/ת",
+      group: "plaintiffs",
       rows: partyRows(party, false),
     }),
   );
   claim.defendants.forEach((party, i) =>
     sections.push({
       title: many(claim.defendants) ? `פרטי הנתבע/ת ${i + 1}` : "פרטי הנתבע/ת",
+      group: "defendants",
       rows: partyRows(party, true),
     }),
   );
@@ -68,7 +79,7 @@ export function claimOutline(claim: ClaimDraft, claimAmount: string | null): Out
     title: "שאלות נוספות",
     rows: [
       [
-        "מספר התביעות הקטנות שהוגשו בשנה האחרונה",
+        claimsCountLabel(claim),
         claim.claims_last_year === null ? NOT_GIVEN : String(claim.claims_last_year),
       ],
     ],

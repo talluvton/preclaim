@@ -36,7 +36,8 @@ export function CaseSummary({
         <button
           type="button"
           onClick={onReset}
-          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          disabled={busy}
+          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
           תביעה חדשה
         </button>

@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from core.config import load_settings
+from config import load_settings
 from main import create_app
 from models.chat import ChatMessage, InterviewReply
 from services.ai_service import Tool

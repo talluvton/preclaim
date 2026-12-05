@@ -4,9 +4,11 @@ import logging
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
-from core.config import Settings, load_settings
+from config import Settings, load_settings
 from main import create_app
+from models.chat import MAX_REPLY_CHARS, InterviewReply
 from services.ai_service import CLARIFY_AMOUNT_HE, LLMError
 from tests.conftest import FakeLLM, ToolCall, reply
 
@@ -74,6 +76,22 @@ def test_amount_written_in_words_asks_the_user_to_restate_it(
     body = client.post("/api/chat", json={"messages": [user("שלושת אלפים ומאתיים")]}).json()
     assert body["claim_amount"] is None and body["amount_note"] == "needs_clarification"
     assert body["message"].endswith(CLARIFY_AMOUNT_HE)
+
+
+def test_longest_reply_with_the_clarification_note_fits_the_next_request(
+    client: TestClient, fake_llm: FakeLLM
+) -> None:
+    longest = "א" * MAX_REPLY_CHARS
+    fake_llm.outputs += [reply(longest, update="stated", amount="3200"), reply()]
+    first = [user("שלושת אלפים ומאתיים")]
+    body = client.post("/api/chat", json={"messages": first}).json()
+    assert body["message"] == f"{longest}\n\n{CLARIFY_AMOUNT_HE}"
+    # The reply, note included, is accepted back as conversation history.
+    history = [*first, {"role": "assistant", "content": body["message"]}, user("3,200 ₪")]
+    assert client.post("/api/chat", json={"messages": history}).status_code == 200
+    # A longer reply is invalid output (retried once, then an error), never truncated.
+    with pytest.raises(ValidationError):
+        InterviewReply.model_validate(reply().model_dump() | {"message": longest + "א"})
 
 
 def test_previous_amount_is_kept_and_explicit_withdrawal_clears_it(

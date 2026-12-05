@@ -161,12 +161,14 @@ export interface ValidateRequest extends DraftRequest {
   edited: boolean; // the user changed the generated text (selects the review mode)
 }
 
-/** The PDF export. The server recomputes every check; these flags are only what it
- * cannot know. */
+/** The PDF export. The server recomputes the amounts and the deterministic checks; the
+ * rest is what it cannot know. `claim_amount` is the conversation's current amount (for
+ * the checks); `draft_amount` is the amount the draft was created with (printed). */
 export interface ExportRequest extends ValidateRequest {
-  review_current: boolean;
-  review_blocking: boolean;
+  draft_amount: string | null;
+  review_issues: DraftIssue[] | null; // the AI review of this exact text; null if none is current
   conversation_changed: boolean;
+  sign: boolean; // the user approved the textual signature for this exact text
 }
 
 export interface DraftResponse {

@@ -18,6 +18,7 @@ from models.chat import MAX_MESSAGES, Amount, ChatMessage, NonBlank
 MAX_SECTION_CHARS = 20000
 MAX_FIELD_CHARS = 300
 MAX_PARTIES = 10
+MAX_ISSUE_CHARS = 1000  # a review finding sent back by the client for the PDF notice
 
 # The application supports one document type; its title is fixed, not generated or edited.
 DOCUMENT_TITLE = "כתב תביעה\nבבית משפט לתביעות קטנות"
@@ -117,7 +118,9 @@ class ClaimDraft(BaseModel):
     claims_last_year: int | None = Field(
         ge=0,
         le=999,
-        description="Small claims the plaintiff filed in the last year; null if unknown.",
+        description="Small claims the first plaintiff filed in the last year (the form has one "
+        "field; with several plaintiffs it refers to the first, by application convention); "
+        "null if unknown.",
     )
     court_basis: CourtBasis | None = Field(
         description="The basis for choosing the court, as the user chose it; null if not chosen."
@@ -190,12 +193,24 @@ class ValidateRequest(DraftRequest):
 
 
 class ExportRequest(ValidateRequest):
-    """The current draft for the PDF. The deterministic checks and the cap are recomputed;
-    only what the server cannot know comes from the client, as flags, never as text."""
+    """The current draft for the PDF. The amounts, the cap and the deterministic checks are
+    recomputed; the client supplies only what the stateless server cannot know: the AI
+    review findings for this exact text (null when none is current), whether the
+    conversation moved on, and whether the user approved the textual signature."""
 
-    review_current: bool  # the AI review ran on this exact text and conversation
-    review_blocking: bool  # that review found blocking issues
-    conversation_changed: bool  # the conversation continued after the draft was created
+    # The amount the draft was created with, printed in the form. `claim_amount` stays the
+    # conversation's current amount, which the checks use, so a mismatch is reported.
+    draft_amount: Amount | None = None
+    review_issues: list[DraftIssue] | None = Field(default=None, max_length=50)
+    conversation_changed: bool
+    sign: bool = False  # the user approved the first plaintiff's textual signature
+
+    @field_validator("review_issues")
+    @classmethod
+    def _short_messages(cls, issues: list[DraftIssue] | None) -> list[DraftIssue] | None:
+        if issues and any(len(issue.message) > MAX_ISSUE_CHARS for issue in issues):
+            raise ValueError("A review finding is too long.")
+        return issues
 
 
 class DraftCheck(BaseModel):

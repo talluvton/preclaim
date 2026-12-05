@@ -23,13 +23,13 @@ from pathlib import Path
 
 import pytest
 
-from core.config import load_settings
-from core.validation import check_cap, check_draft
+from config import load_settings
 from models.chat import ChatMessage, ChatRequest, ChatResponse
 from models.documents import DraftRequest
 from services.ai_service import AnthropicLLM, run_turn
 from services.document_service import generate_draft, pdf_notice
 from services.pdf_service import render_claim_pdf
+from services.validation import check_cap, check_draft
 
 pytestmark = pytest.mark.live
 
@@ -117,7 +117,9 @@ def _draft(name, llm, messages, amount, cap_ack, expected, transcript) -> list[s
     cap = check_cap(amount, cap_ack)
     user_messages = [m.content for m in messages if m.role == "user"]
     check = check_draft(draft, amount, cap, user_messages)
-    notice = pdf_notice(check, cap, True, not result.passed, False)
+    notice = pdf_notice(
+        check, result.review_issues, over_cap=check.over_cap, conversation_changed=False
+    )
     (ARTIFACTS / f"{name}.pdf").write_bytes(render_claim_pdf(draft, amount, notice))
 
     failures = []

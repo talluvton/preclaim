@@ -12,6 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 MAX_MESSAGES = 80
 MAX_MESSAGE_CHARS = 4000
+# Every assistant reply returns in the next request as a ChatMessage, so it must fit in
+# MAX_MESSAGE_CHARS together with the application's amount-clarification note, which may
+# be appended to it (services/ai_service.py). A longer reply fails validation and is
+# retried once, like any invalid output; it is never truncated.
+REPLY_NOTE_RESERVE_CHARS = 200
+MAX_REPLY_CHARS = MAX_MESSAGE_CHARS - REPLY_NOTE_RESERVE_CHARS
 
 AmountNote = Literal["invalid", "needs_clarification", "withdrawn"]
 
@@ -34,7 +40,9 @@ class InterviewReply(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    message: NonBlank = Field(description="The assistant's reply to the user, in Hebrew.")
+    message: NonBlank = Field(
+        max_length=MAX_REPLY_CHARS, description="The assistant's reply to the user, in Hebrew."
+    )
     ready_to_draft: bool = Field(
         description="True when enough information exists and the message offers a draft."
     )

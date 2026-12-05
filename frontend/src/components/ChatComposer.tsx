@@ -1,6 +1,8 @@
 import type { KeyboardEvent, RefObject } from "react";
 
 const MAX_ROWS_HEIGHT = 200; // px
+// The longest message the backend accepts (MAX_MESSAGE_CHARS in backend/models/chat.py).
+const MAX_MESSAGE_CHARS = 4000;
 
 interface Props {
   value: string;
@@ -38,8 +40,10 @@ export function ChatComposer({ value, onChange, onSend, disabled, inputRef }: Pr
           ref={inputRef}
           value={value}
           rows={1}
-          maxLength={4000}
+          maxLength={MAX_MESSAGE_CHARS}
           dir="rtl"
+          readOnly={disabled} // no typing while a reply is pending, so nothing typed is lost
+          aria-busy={disabled}
           placeholder="כאן אפשר לכתוב את פרטי המקרה..."
           onChange={(event) => {
             onChange(event.target.value);

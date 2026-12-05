@@ -6,7 +6,9 @@ interface Props {
   reviewIssues: DraftIssue[] | null; // AI review of the current text; null when not current
   checkError: string | null; // why the last quality check of the current text did not complete
   outdated: boolean; // the conversation continued after generation
+  amountNote: string | null; // the claim amount changed in the conversation after generation
   checking: boolean;
+  busy: boolean; // another operation is running
   onQualityCheck: () => void;
 }
 
@@ -21,7 +23,9 @@ export function DraftStatus({
   reviewIssues,
   checkError,
   outdated,
+  amountNote,
   checking,
+  busy,
   onQualityCheck,
 }: Props) {
   return (
@@ -30,6 +34,7 @@ export function DraftStatus({
         <Notice tone="amber" title="הטיוטה אינה עדכנית">
           השיחה המשיכה אחרי יצירת הטיוטה, ולכן ייתכן שהיא אינה משקפת את המידע העדכני. אפשר ליצור
           אותה מחדש.
+          {amountNote && <p className="mt-1 font-medium">{amountNote}</p>}
         </Notice>
       )}
 
@@ -39,6 +44,7 @@ export function DraftStatus({
         reviewIssues={reviewIssues}
         checkError={checkError}
         checking={checking}
+        busy={busy}
         onQualityCheck={onQualityCheck}
       />
 
@@ -59,8 +65,9 @@ function QualityCheck({
   reviewIssues,
   checkError,
   checking,
+  busy,
   onQualityCheck,
-}: Omit<Props, "outdated">) {
+}: Omit<Props, "outdated" | "amountNote">) {
   const issues = [...(check?.issues ?? []), ...(reviewIssues ?? [])].sort(
     (a, b) => Number(b.severity === "blocking") - Number(a.severity === "blocking"),
   );
@@ -96,7 +103,7 @@ function QualityCheck({
         <button
           type="button"
           onClick={onQualityCheck}
-          disabled={checking}
+          disabled={busy}
           className="rounded-lg bg-navy-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-navy-900 disabled:cursor-not-allowed disabled:bg-slate-300"
         >
           {checking ? "הבדיקה מתבצעת..." : "בדיקת איכות הטיוטה"}
@@ -128,23 +135,23 @@ function QualityCheck({
       {!checking && issues.length > 0 && (
         <ul className="mt-2 flex flex-col gap-1.5">
           {issues.map((issue, index) => (
-            <li key={index} className="flex gap-2">
+            // Inline text with real spaces, so the label, the section and the message stay
+            // apart when the text is copied or read aloud, not only on screen.
+            <li key={index}>
               <span
                 className={
-                  "mt-1 h-fit shrink-0 rounded px-1.5 text-xs font-medium " +
+                  "me-1 inline-block rounded px-1.5 text-xs font-medium " +
                   (issue.severity === "blocking"
                     ? "bg-red-100 text-red-800"
                     : "bg-slate-100 text-slate-700")
                 }
               >
                 {issue.severity === "blocking" ? "חשוב" : "לבדיקה"}
-              </span>
-              <span>
-                {issue.section !== "general" && (
-                  <span className="font-medium">{SECTION_TITLES[issue.section]}: </span>
-                )}
-                {issue.message}
-              </span>
+              </span>{" "}
+              {issue.section !== "general" && (
+                <span className="font-medium">{SECTION_TITLES[issue.section]}: </span>
+              )}
+              {issue.message}
             </li>
           ))}
         </ul>

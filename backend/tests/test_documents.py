@@ -5,8 +5,8 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from core.validation import check_cap, check_draft
 from models.documents import DOCUMENT_TITLE, ClaimDraft, DraftIssue, DraftReview
+from services.validation import check_cap, check_draft
 from tests.conftest import FakeLLM
 from tests.samples import claim, organization, person
 
@@ -86,6 +86,23 @@ def test_missing_defendant_id_is_a_warning_and_missing_plaintiff_id_is_missing()
     assert any("טלפון" in m for m in check.missing)
 
 
+@pytest.mark.parametrize(
+    ("defendant", "expected"),
+    [
+        (organization(id_number=""), "ח״פ"),
+        (organization("עמותה", id_type="association", id_number=""), "מספר העמותה"),
+        (person("אבי", "מזרחי", id_type="business_number", id_number=""), "מספר העוסק"),
+        (person("רון", "שמש", id_number=""), "תעודת הזהות"),
+        (person("טל", "אלון", kind=None, id_type=None, id_number=""), "מספר הזיהוי"),
+    ],
+)
+def test_missing_defendant_id_warning_fits_the_defendant_type(defendant, expected) -> None:
+    [issue] = [i for i in _check(claim(defendants=[defendant])).issues if "להשלים" in i.message]
+    assert issue.severity == "warning" and expected in issue.message
+    # The registry is suggested only for a company or an association.
+    assert ("תאגידים" in issue.message) == (defendant.kind == "organization")
+
+
 def test_missing_plaintiff_email_is_a_warning() -> None:
     check = _check(claim(plaintiffs=[person(email="")]))
     assert check.complete and "דוא״ל" in _messages(check)
@@ -129,6 +146,28 @@ def test_relief_must_contain_the_claim_amount_or_a_placeholder() -> None:
     assert not check.complete and "סכום התביעה" in check.missing
 
 
+DEPOSIT = "שילמתי מקדמה של 4,500 ₪. אני תובע 4,500 ₪, ובסך הכול עלתה ההזמנה 45,000 ₪."
+PARTIAL = "שילמתי 9,000 ₪ על הספה. אני תובע החזר חלקי של 4,500 ₪."
+
+
+@pytest.mark.parametrize(
+    ("story", "relief"),
+    [
+        # A contradiction: the claim amount appears, but a larger total is requested.
+        (DEPOSIT, "התובע שילם מקדמה של 4,500 ₪ ומבקש לחייב את הנתבעת לשלם לו 45,000 ₪."),
+        # Legitimate: the price paid, and a partial refund that is the claim amount.
+        (PARTIAL, "התובע שילם 9,000 ₪ ומבקש לחייב את הנתבעת להחזיר לו 4,500 ₪."),
+    ],
+)
+def test_relief_sum_above_the_claim_amount_is_a_warning_not_blocking(story, relief) -> None:
+    """Whether the larger sum is the requested total is for the AI review to judge."""
+    amount = Decimal(4500)
+    check = check_draft(claim(requested_relief=relief), amount, check_cap(amount), [story])
+    relief_issues = [i for i in check.issues if i.section == "requested_relief"]
+    assert [i.severity for i in relief_issues] == ["warning"]
+    assert "הגבוה מסכום התביעה" in relief_issues[0].message
+
+
 def test_blank_narrative_section_is_blocking() -> None:
     check = _check(claim(cause_of_action="  "))
     assert any(i.severity == "blocking" and i.section == "cause_of_action" for i in check.issues)
@@ -158,6 +197,22 @@ def test_draft_is_checked_reviewed_and_repaired_at_most_once(client, fake_llm: F
     assert body["repaired"] and not body["passed"]
     assert len(fake_llm.calls) == 4  # draft, review, repair, final review: never more
     assert all(call["tools"] == [] for call in fake_llm.calls)
+
+
+def test_repair_gets_only_blocking_issues_and_warnings_stay_reported(
+    client, fake_llm: FakeLLM
+) -> None:
+    warning = DraftIssue(section="general", severity="warning", message="ניסוח שאפשר לשפר.")
+    no_email = claim(plaintiffs=[person(email="")])  # a deterministic warning, unfixable
+    fake_llm.outputs = [no_email, _review(BLOCKING, warning), no_email, _review(warning)]
+    body = client.post("/api/draft", json={"messages": MESSAGES, "claim_amount": "3200"}).json()
+    repair_input = fake_llm.calls[2]["messages"][0].content
+    assert BLOCKING.message in repair_input
+    assert warning.message not in repair_input and "דוא״ל" not in repair_input
+    # The warnings are still in the final result for the user.
+    assert body["repaired"] and body["passed"]
+    assert [i["message"] for i in body["review_issues"]] == [warning.message]
+    assert any("דוא״ל" in i["message"] for i in body["check"]["issues"])
 
 
 def test_clean_draft_passes_without_repair(client, fake_llm: FakeLLM) -> None:

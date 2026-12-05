@@ -1,0 +1,37 @@
+# PreClaim: the backend (FastAPI) and the frontend (Next.js), on this machine only.
+#   Start:  docker compose up --build -d
+#   Stop:   docker compose down
+# The backend reads its configuration, including ANTHROPIC_API_KEY, from backend/.env at
+# runtime (copy backend/.env.example); the key is never part of an image.
+name: preclaim
+
+services:
+  backend:
+    build: ./backend
+    env_file:
+      - path: ./backend/.env
+        required: true
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # The browser calls the backend directly, through its published port.
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy

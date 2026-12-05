@@ -1,0 +1,18 @@
+# Secrets: the key is passed at runtime, never copied into the image.
+.env
+.env.*
+
+# Local environments, caches and generated files.
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+test-artifacts/
+*.log
+
+# Not needed at runtime.
+tests/
+scripts/
+Dockerfile
+.dockerignore

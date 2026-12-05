@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from core import validation as v
+from services import validation as v
 from tests.conftest import reply
 
 CURRENT = Decimal("3200")

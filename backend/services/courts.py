@@ -1,6 +1,6 @@
 """Small claims courts by locality, from the Judiciary's open data.
 
-The data (data/small_claims_courts.json, rebuilt by scripts/update_court_data.py)
+The data (resources/small_claims_courts.json, rebuilt by scripts/update_court_data.py)
 maps each locality to its judicial district and lists the small claims courts of
 each district. It does not assign a locality to a single court, and a match is not
 a determination of jurisdiction: the user chooses among the district's courts.
@@ -13,7 +13,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-DATA_FILE = Path(__file__).parents[1] / "data" / "small_claims_courts.json"
+DATA_FILE = Path(__file__).parents[1] / "resources" / "small_claims_courts.json"
 MAX_SUGGESTIONS = 5
 
 _QUOTES = str.maketrans({"׳": "'", "’": "'", "`": "'", "״": '"', "“": '"', "”": '"'})

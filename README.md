@@ -9,6 +9,63 @@ PreClaim prepares a draft only. It is not legal advice, its quality checks are
 not legal verification, and its court suggestions are not a determination of
 jurisdiction.
 
+## Quick start with Docker
+
+Docker runs the backend and the frontend in two containers, on Windows, macOS
+and Linux, with no Python, uv or Node.js to install.
+
+**Prerequisites:** Docker with Compose v2 (`docker compose`), for example
+[Docker Desktop](https://www.docker.com/products/docker-desktop/) on Windows and
+macOS, or Docker Engine with the Compose plugin on Linux. The Docker engine
+must be running.
+
+**1. Set the API key.** Copy the example and set `ANTHROPIC_API_KEY` in it:
+
+```sh
+cp backend/.env.example backend/.env      # Windows: copy backend\.env.example backend\.env
+```
+
+The key is read by the backend container at runtime only. It is never copied
+into an image or passed to the frontend.
+
+**2. Start and stop.** The scripts check Docker and `backend/.env` first, then
+build and start both services. They work from any directory.
+
+| | Start | Stop |
+|---|---|---|
+| Windows (PowerShell) | `powershell -ExecutionPolicy Bypass -File scripts\start-windows.ps1` | `powershell -ExecutionPolicy Bypass -File scripts\stop-windows.ps1` |
+| macOS and Linux | `./scripts/start.sh` | `./scripts/stop.sh` |
+
+Or with Docker Compose directly, from the repository root:
+
+```sh
+docker compose up --build -d     # build and start
+docker compose down              # stop and remove PreClaim's containers
+```
+
+**3. Open** http://localhost:3000. The backend is at http://localhost:8000
+(health check: http://localhost:8000/api/health). Both ports are published on
+this machine only (127.0.0.1).
+
+**Logs:** `docker compose logs -f` (or `docker compose logs -f backend`).
+The logs never contain conversation content.
+
+**After code changes:** run the start script or `docker compose up --build -d`
+again; only the changed layers are rebuilt.
+
+**Troubleshooting**
+
+- *The Docker engine is not running* (or `error during connect`): start
+  Docker Desktop, or the docker service on Linux, wait until it is ready, and
+  try again.
+- *Port 3000 or 8000 is already in use* (`port is already allocated`): stop
+  whatever uses it, such as a local `npm run dev` or `uvicorn` started without
+  Docker, then start again.
+- *The page loads but every request fails:* check `docker compose ps` (the
+  backend should be `healthy`) and `docker compose logs backend`. Open the
+  application at `http://localhost:3000`, the origin the backend allows by
+  default (`CORS_ORIGINS`).
+
 ## Architecture
 
 - **Backend** (`backend/`): Python 3.12+, FastAPI, Pydantic, uv, the Anthropic
@@ -24,9 +81,11 @@ jurisdiction.
 See `docs/implementation-plan.md` for the design, and `requirements.md` for the
 scope.
 
-## Setup (Windows)
+## Local development setup (without Docker)
 
-Prerequisites: [uv](https://docs.astral.sh/uv/) and Node.js 20+.
+An alternative to Docker, with live reload. Prerequisites:
+[uv](https://docs.astral.sh/uv/) and Node.js 20+. The commands are for Windows
+(PowerShell); on macOS and Linux use `cp` instead of `copy`.
 
 ```powershell
 # Backend
@@ -49,9 +108,15 @@ npm run dev                   # http://localhost:3000
 | `PRECLAIM_MODEL` | backend | Optional; default `claude-sonnet-5-5` |
 | `CORS_ORIGINS` | backend | Optional; default `http://localhost:3000` |
 | `LOG_LEVEL` | backend | Optional; default `INFO` |
-| `NEXT_PUBLIC_API_URL` | frontend | Optional; default `http://localhost:8000` |
+| `NEXT_PUBLIC_API_URL` | frontend | Optional; default `http://localhost:8000`. Read by the browser and fixed at build time (a build argument in `compose.yaml`) |
 
-Keys come from the environment only; never commit `.env`.
+Keys come from the environment only; never commit `.env`. The optional settings
+are commented out in `backend/.env.example` and `frontend/.env.example`, showing
+their defaults, so the code's defaults apply unless you uncomment one.
+
+The model call settings (`LLM_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`,
+`LLM_MAX_RETRIES`) are named constants in `backend/config.py`, beside the default
+model, not environment variables.
 
 ## Checks
 
@@ -71,7 +136,7 @@ The live evaluations write transcripts, drafts and PDFs to
 
 ## The official form
 
-- **Template:** `backend/assets/sc21825-template.pdf` is the Judiciary's form
+- **Template:** `backend/resources/sc21825-template.pdf` is the Judiciary's form
   114, "כתב תביעה בבית משפט לתביעות קטנות" (מהדורה חמישית), published on gov.il as
   `sc21825.docx` and converted to PDF by the project owner. SHA-256:
   `f0ca6713618bde5e0ce0f6381891a9ae441d714d813cd238553dbf08cdae8163`.
@@ -81,24 +146,36 @@ The live evaluations write transcripts, drafts and PDFs to
 - **What is filled:** parties (two slots per table; additional parties continue
   on a separate page, and the form's "attached" box is ticked), the court, the
   validated claim amount, the additional demand, the numbered claim reasons
-  (facts, grounds, relief), the claims count, documents, witnesses, the court
-  choice and the hearing preference. Signatures, signing dates, the
-  declarations and the case number are never filled.
+  (facts, grounds, relief), the claims count (with several plaintiffs, the
+  first plaintiff's: an application convention, not a verified rule of the
+  form), documents, witnesses, the court choice and the hearing preference.
+  The amount is the one the draft was created with; if the conversation's
+  amount changed later, the notice page says so. Signing dates and the case
+  number are never filled.
+- **Textual signature (optional):** with the user's explicit approval for the
+  exact version being exported, the first plaintiff's full name and ID number
+  are typed into the three signature places (pages 5, 7 and 9). This is a
+  typed name only: not a digital, cryptographic or legally verified
+  signature. Missing details or placeholders mean no signature.
 - **Nothing is cut:** content that does not fit continues on pages appended
   after page 9. A notice page ("הערות לטיוטה", not part of the form, to be removed
-  before filing) comes first when the draft has missing details, check
-  findings (blocking or warnings), an over-cap amount, or an out-of-date check.
+  before filing) comes first when the draft has missing details, current
+  findings of the deterministic checks or the AI review (blocking or
+  warnings), an over-cap amount, a changed amount, an outdated draft, or checks
+  not run on this version.
 
 ## Court data
 
-`backend/data/small_claims_courts.json` is derived from two datasets published
+`backend/resources/small_claims_courts.json` is derived from two datasets published
 by the Israeli Judiciary (הרשות השופטת) on data.gov.il, licence "אחר (פתוח)":
 
 - [בתי המשפט לתביעות קטנות בחלוקה למחוזות](https://data.gov.il/dataset/432ee66d-0e62-43f0-b0e6-2ff66e961a02) (localities by judicial district)
 - [מאגר בתי משפט ובתי דין לעבודה](https://data.gov.il/dataset/b71257cf-d117-47b0-a800-06fd6e53f2d8) (the courts registry; the 30 small claims courts are used)
 
 Retrieved 2026-12-05 (source metadata updated 2026-11-23; recorded in the
-file). Rebuild with `uv run python scripts/update_court_data.py`. The datasets
+file). Rebuild with `uv run python scripts/update_court_data.py` (from
+`backend/`); the API URL, dataset and resource IDs, request timeout and output
+file are in the configuration section at the top of the script. The datasets
 are joined on the Hebrew district name. Names are kept exactly as published: one
 court name is truncated in the source ("ת המשפט לתביעות קטנות - נוף הגליל-נצרת"),
 `שפיר` appears in two districts, and one Tel Aviv location receives the public
@@ -116,7 +193,7 @@ is not a determination of jurisdiction.
 | pypdf 7.2.0 | BSD-3-Clause | Merging the overlay with the template |
 | pillow, charset-normalizer | MIT-CMU, MIT | reportlab dependencies |
 | python-bidi 0.6.12 | LGPL-3.0 (its Rust crates: MIT/Apache-2.0) | Hebrew bidirectional order in the PDF |
-| Liberation Sans 2.1.5 | SIL OFL 1.1 (`backend/assets/fonts/LICENSE-LiberationSans.txt`) | PDF font |
+| Liberation Sans 2.1.5 | SIL OFL 1.1 (`backend/resources/fonts/LICENSE-LiberationSans.txt`) | PDF font |
 | pypdfium2 (dev only) | BSD-3-Clause / Apache-2.0 | Rendering sample PDFs to PNG |
 | Court data | data.gov.il, "אחר (פתוח)" | Court lookup |
 
@@ -140,4 +217,24 @@ licence notice and allowing it to be replaced.
 - **Fixed layout:** the coordinates match this edition of the template only.
 - **The court lookup** relies on official spelling; the agent may retry once
   with a corrected spelling and otherwise asks the user.
+- **Relief amounts:** the deterministic check flags a sum in the requested
+  relief that is larger than the claim amount as a warning only; whether it is
+  really the requested total, and a wrong total smaller than the claim amount,
+  are left to the AI review.
+- **Interview style:** the readable formatting (one question or option per
+  line) and plain Hebrew come from the prompt, so they are likely but not
+  guaranteed.
+- **API errors:** billing, authentication, rate-limit and connection errors
+  each get their own Hebrew message, and the user can retry once the problem
+  is resolved. A 429 for the monthly spend cap is still retried by the
+  Anthropic SDK (as any 429) before the billing message appears.
+- **Time limits:** when the browser's time limit for a request runs out, the
+  backend is not told to stop; it finishes the call and its result is
+  discarded.
+- **Docker:** the browser-facing backend URL is fixed when the frontend image
+  is built (`http://localhost:8000`); serving on another host or port means
+  changing the build argument in `compose.yaml` and `CORS_ORIGINS` in
+  `backend/.env`. The containers are for running the application locally, not
+  a hardened deployment (no TLS or authentication). The frontend image is
+  about 1 GB, mostly the Next.js runtime packages.
 - Not legal advice; quality checks are not legal verification.

@@ -9,7 +9,6 @@ and flags.
 import logging
 from decimal import Decimal
 
-from core.validation import CAP_AMOUNT, check_cap, check_draft, format_ils, validated_amount
 from models.chat import CapInfo, ChatMessage
 from models.documents import (
     ClaimDraft,
@@ -22,7 +21,15 @@ from models.documents import (
     ValidateRequest,
 )
 from services.ai_service import LLM, load_prompt
-from services.pdf_service import render_claim_pdf
+from services.pdf_service import render_claim_pdf, signature_text
+from services.validation import (
+    CAP_AMOUNT,
+    NARRATIVE_TITLES_HE,
+    check_cap,
+    check_draft,
+    format_ils,
+    validated_amount,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +69,10 @@ def generate_draft(llm: LLM, request: DraftRequest) -> DraftResponse:
 
     repaired = False
     if _has_blocking(check.issues + review.issues):
-        issues = check.issues + review.issues
+        # Only the blocking issues: warnings (an email the user did not give, a court name
+        # not in the data) often cannot be fixed without inventing something. They stay in
+        # the final check and review results for the user.
+        issues = [i for i in check.issues + review.issues if i.severity == "blocking"]
         draft = llm.parse(draft_system, [_input(conversation, draft, issues)], ClaimDraft)
         check = check_draft(draft, amount, cap, user_messages)
         review = llm.parse(review_system, [_input(conversation, draft)], DraftReview)
@@ -119,52 +129,105 @@ def validate_draft(request: ValidateRequest) -> DraftCheck:
 def export_pdf(request: ExportRequest) -> bytes:
     """The current draft as the filled official form. No LLM call.
 
-    The amount, the cap and the deterministic checks are recomputed here; the client
-    supplies only what the server cannot know (whether the AI review is current and
-    blocking, whether the conversation moved on), as flags. Every notice text is fixed.
+    The form shows the amount the draft was created with (`draft_amount`), so that the
+    document stays consistent with its own text; the checks use the conversation's
+    current amount, so a draft that no longer matches it is reported. Both amounts are
+    re-checked against the user's messages, and neither is ever changed.
     """
     user_messages, amount, cap = _amount_and_cap(request)
+    draft_amount = validated_amount(request.draft_amount, user_messages)
     check = check_draft(request.draft, amount, cap, user_messages)
+
+    notes = []
+    if draft_amount != amount:
+        notes.append(
+            f"סכום התביעה בשיחה ({_ils_or_unset(amount)}) שונה מהסכום שבטיוטה "
+            f"({_ils_or_unset(draft_amount)}). יש ליצור טיוטה חדשה כדי לעדכן אותה."
+        )
+    signature = signature_text(request.draft) if request.sign else None
+    if request.sign and signature is None:
+        notes.append(
+            "החתימה הטקסטואלית לא נוספה: שם התובע/ת הראשון/ה או מספר הזיהוי חסרים, "
+            "או ארוכים מדי למקום החתימה."
+        )
     notice = pdf_notice(
-        check, cap, request.review_current, request.review_blocking, request.conversation_changed
+        check,
+        request.review_issues,
+        over_cap=check_cap(draft_amount).status == "exceeds",
+        conversation_changed=request.conversation_changed,
+        notes=notes,
     )
-    pdf = render_claim_pdf(request.draft, amount, notice)
+    pdf = render_claim_pdf(request.draft, draft_amount, notice, signature)
     logger.info(
-        "PDF export: complete=%s missing=%d issues=%d notice=%s",
+        "PDF export: complete=%s missing=%d issues=%d review=%s signed=%s notice=%s",
         check.complete,
         len(check.missing),
         len(check.issues),
+        request.review_issues is not None,
+        signature is not None,
         any(items for _, items in notice),
     )
     return pdf
 
 
+SECTION_TITLES_HE = {
+    "title": "כותרת",
+    "parties": "פרטי הצדדים",
+    **NARRATIVE_TITLES_HE,
+    "appendices": "רשימת מסמכים",
+    "witnesses": "רשימת עדים",
+    "court": "בחירת בית המשפט",
+    "proceedings": "שאלות נוספות ואופן ניהול המשפט",
+}
+
+
 def pdf_notice(
     check: DraftCheck,
-    cap: CapInfo,
-    review_current: bool,
-    review_blocking: bool,
+    review_issues: list[DraftIssue] | None,
+    *,
+    over_cap: bool,
     conversation_changed: bool,
+    notes: list[str] | None = None,
 ) -> list[tuple[str, list[str]]]:
-    """The notice page: the draft's status, missing details, and every check finding,
-    blocking issues and warnings alike."""
+    """The notice page: the draft's status, missing details, and the current findings of
+    both checks (blocking and warnings), each listed once. `review_issues` is None when no
+    AI review is current for this text, so no stale finding is ever listed."""
+    findings: dict[str, DraftIssue] = {}
+    for issue in sorted(
+        check.issues + (review_issues or []), key=lambda i: i.severity != "blocking"
+    ):
+        findings.setdefault(issue.message, issue)  # identical messages once, blocking first
+
     status = []
-    if not review_current:
+    if review_issues is None:
         status.append("בדיקות האיכות לא הורצו במלואן על הגרסה הנוכחית של הטיוטה.")
     if not check.complete:
         status.append("פרטים להשלמה: יש להשלים את הפרטים המסומנים בטיוטה.")
-    if _has_blocking(check.issues) or review_blocking:
+    if _has_blocking(list(findings.values())):
         status.append("בבדיקת האיכות נמצאו נושאים שלא נפתרו.")
-    if cap.status == "exceeds":
+    if over_cap:
         status.append(f"סכום התביעה עולה על תקרת התביעות הקטנות ({format_ils(CAP_AMOUNT)}).")
     if conversation_changed:
         status.append("ייתכן שהטיוטה אינה משקפת את עדכוני השיחה האחרונים.")
+    status += notes or []
+
+    def listed(severity: str) -> list[str]:
+        return [
+            f"{SECTION_TITLES_HE[i.section]}: {i.message}" if i.section != "general" else i.message
+            for i in findings.values()
+            if i.severity == severity
+        ]
+
     return [
         ("מצב הטיוטה", status),
         ("פרטים חסרים", check.missing),
-        ("נושאים שיש לתקן", [i.message for i in check.issues if i.severity == "blocking"]),
-        ("הערות לבדיקה", [i.message for i in check.issues if i.severity == "warning"]),
+        ("נושאים שיש לתקן", listed("blocking")),
+        ("הערות לבדיקה", listed("warning")),
     ]
+
+
+def _ils_or_unset(amount: Decimal | None) -> str:
+    return format_ils(amount) if amount is not None else "לא נקבע"
 
 
 def draft_context(amount: Decimal | None, cap: CapInfo, incomplete: bool) -> str:

@@ -1,0 +1,18 @@
+# Local environment files: the API URL is a build argument (see compose.yaml).
+.env
+.env.*
+
+# Dependencies and build output are created inside the image.
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+
+# Not needed in the image.
+AGENTS.md
+README.md
+Dockerfile
+.dockerignore
