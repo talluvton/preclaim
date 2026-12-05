@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useRef, useState } from "react";
 
 import { CapNotice } from "@/components/CapNotice";
@@ -42,9 +40,9 @@ export function ChatInterface() {
   const [input, setInput] = useState(saved?.input ?? "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // As generated and reviewed.
+  // `draft` is the generation result; `claim` is the current text, including the user's edits.
   const [draft, setDraft] = useState<DraftResponse | null>(saved?.draft ?? null);
-  const [claim, setClaim] = useState<ClaimDraft | null>(saved?.claim ?? null); // with edits
+  const [claim, setClaim] = useState<ClaimDraft | null>(saved?.claim ?? null);
   // Check and review results for `claim`, with the conversation length they checked;
   // null once the text is edited.
   const [check, setCheck] = useState<{ result: DraftCheck; messageCount: number } | null>(
@@ -62,7 +60,7 @@ export function ChatInterface() {
   const [checking, setChecking] = useState(false);
   const [view, setView] = useState<"chat" | "draft">(saved?.draft ? saved.view : "chat");
   const pendingRef = useRef(false); // blocks a second request before React re-renders
-  const checkingRef = useRef(false); // blocks a second quality check request
+  const checkingRef = useRef(false);
   const editVersion = useRef(0); // discards results for text that changed meanwhile
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -87,7 +85,7 @@ export function ChatInterface() {
       labels.push("בדיקות האיכות לא הורצו במלואן על הגרסה הנוכחית של הטיוטה.");
     }
     if (currentCheck && !currentCheck.complete) {
-      labels.push("טיוטה חלקית: יש להשלים את הפרטים המסומנים.");
+      labels.push("פרטים להשלמה: יש להשלים את הפרטים המסומנים בטיוטה.");
     }
     if (unresolved) labels.push("בבדיקת האיכות נמצאו נושאים שלא נפתרו.");
     if (draft.check.over_cap) labels.push("סכום התביעה עולה על תקרת התביעות הקטנות.");

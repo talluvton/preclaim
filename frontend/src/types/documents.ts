@@ -53,7 +53,7 @@ export interface DraftReview {
 
 export interface ValidateRequest extends DraftRequest {
   draft: ClaimDraft;
-  edited?: boolean; // the user changed the generated text (selects the review mode)
+  edited: boolean; // the user changed the generated text (selects the review mode)
 }
 
 export interface DraftResponse {

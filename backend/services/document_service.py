@@ -47,8 +47,7 @@ class DraftGateError(Exception):
 
 
 def generate_draft(llm: LLM, request: DraftRequest) -> DraftResponse:
-    user_messages = [m.content for m in request.messages if m.role == "user"]
-    amount, cap = _gate(request, user_messages)
+    user_messages, amount, cap = _gate(request)
 
     context = draft_context(amount, cap, request.incomplete)
     conversation = _conversation(request.messages)
@@ -93,9 +92,7 @@ def review_draft(llm: LLM, request: ValidateRequest) -> DraftReview:
     stay blocking); an unedited draft gets the strict "generated" mode. The draft is never
     repaired or changed here.
     """
-    user_messages = [m.content for m in request.messages if m.role == "user"]
-    amount = validated_amount(request.claim_amount, user_messages)
-    cap = check_cap(amount, request.cap_ack_amount)
+    _, amount, cap = _amount_and_cap(request)
     context = draft_context(amount, cap, request.incomplete)
     mode = "edited" if request.edited else "generated"
     system = load_prompt("review", draft_context=context, review_mode=mode)
@@ -113,11 +110,8 @@ def review_draft(llm: LLM, request: ValidateRequest) -> DraftReview:
 
 def validate_draft(request: ValidateRequest) -> DraftCheck:
     """Deterministic checks only (e.g. after the user edits the draft). No LLM call."""
-    user_messages = [m.content for m in request.messages if m.role == "user"]
-    amount = validated_amount(request.claim_amount, user_messages)
-    return check_draft(
-        request.draft, amount, check_cap(amount, request.cap_ack_amount), user_messages
-    )
+    user_messages, amount, cap = _amount_and_cap(request)
+    return check_draft(request.draft, amount, cap, user_messages)
 
 
 def draft_context(amount: Decimal | None, cap: CapInfo, incomplete: bool) -> str:
@@ -142,15 +136,22 @@ def draft_context(amount: Decimal | None, cap: CapInfo, incomplete: bool) -> str
     return "\n".join(lines)
 
 
-def _gate(request: DraftRequest, user_messages: list[str]) -> tuple[Decimal | None, CapInfo]:
-    """The backend re-checks the amount and the cap; client state is not proof."""
+def _amount_and_cap(request: DraftRequest) -> tuple[list[str], Decimal | None, CapInfo]:
+    """The user's messages, and the amount and cap re-checked against them (client state
+    is not proof)."""
+    user_messages = [m.content for m in request.messages if m.role == "user"]
     amount = validated_amount(request.claim_amount, user_messages)
+    return user_messages, amount, check_cap(amount, request.cap_ack_amount)
+
+
+def _gate(request: DraftRequest) -> tuple[list[str], Decimal | None, CapInfo]:
+    """A draft needs a validated amount (unless incomplete) and an acknowledged cap."""
+    user_messages, amount, cap = _amount_and_cap(request)
     if amount is None and not request.incomplete:
         raise DraftGateError("draft_amount_required")
-    cap = check_cap(amount, request.cap_ack_amount)
     if cap.status == "exceeds" and not cap.acknowledged:
         raise DraftGateError("draft_cap_not_acknowledged")
-    return amount, cap
+    return user_messages, amount, cap
 
 
 def _has_blocking(issues: list[DraftIssue]) -> bool:

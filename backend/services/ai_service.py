@@ -61,7 +61,8 @@ class AnthropicLLM:
         self._max_tokens = max_tokens
 
     def parse(self, system: str, messages: Sequence[ChatMessage], output_model: type[T]) -> T:
-        """Call the model with structured output. Invalid output is retried once."""
+        """Call the model with structured output. Invalid output is retried once; truncated
+        output is not, since the same request would hit the same token limit."""
         payload = [{"role": message.role, "content": message.content} for message in messages]
         for attempt in (1, 2):
             started = time.perf_counter()
@@ -94,9 +95,12 @@ class AnthropicLLM:
                 response.usage.output_tokens,
                 (time.perf_counter() - started) * 1000,
             )
+            if response.stop_reason == "max_tokens":
+                logger.warning("LLM output truncated at the token limit")
+                raise LLMError("llm_bad_response")
             if response.stop_reason == "refusal":
                 raise LLMError("llm_bad_response")
-            if response.stop_reason == "max_tokens" or response.parsed_output is None:
+            if response.parsed_output is None:
                 logger.warning("LLM output incomplete (attempt %d)", attempt)
                 continue
             return response.parsed_output

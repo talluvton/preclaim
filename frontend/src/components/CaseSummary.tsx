@@ -1,5 +1,3 @@
-"use client";
-
 import { formatDate, formatIls } from "@/lib/format";
 import type { CapInfo } from "@/types/chat";
 

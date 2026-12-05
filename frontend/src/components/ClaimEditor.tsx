@@ -1,5 +1,3 @@
-"use client";
-
 import { DOCUMENT_TITLE, SECTIONS, type ClaimDraft, type SectionKey } from "@/types/documents";
 
 interface Props {

@@ -1,5 +1,3 @@
-"use client";
-
 import { downloadText, toMarkdown } from "@/lib/markdown";
 import type { ClaimDraft } from "@/types/documents";
 

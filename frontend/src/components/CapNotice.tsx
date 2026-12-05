@@ -1,5 +1,3 @@
-"use client";
-
 interface Props {
   notice: string;
   onContinue: () => void;

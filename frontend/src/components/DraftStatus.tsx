@@ -1,9 +1,7 @@
-"use client";
-
-import { SECTIONS, type DraftCheck, type DraftIssue, type DraftResponse } from "@/types/documents";
+import { SECTIONS, type DraftCheck, type DraftIssue } from "@/types/documents";
 
 interface Props {
-  result: DraftResponse;
+  overCap: boolean; // the amount exceeds the cap and the user chose to continue
   check: DraftCheck | null; // deterministic checks of the current text; null when not current
   reviewIssues: DraftIssue[] | null; // AI review of the current text; null when not current
   checkError: string | null; // why the last quality check of the current text did not complete
@@ -22,7 +20,7 @@ const SECTION_TITLES: Record<string, string> = Object.fromEntries(
  * clean only when both completed for the current text and conversation.
  */
 export function DraftStatus({
-  result,
+  overCap,
   check,
   reviewIssues,
   checkError,
@@ -40,7 +38,7 @@ export function DraftStatus({
       )}
 
       <QualityCheck
-        overCap={result.check.over_cap}
+        overCap={overCap}
         check={check}
         reviewIssues={reviewIssues}
         checkError={checkError}
@@ -66,7 +64,7 @@ function QualityCheck({
   checkError,
   checking,
   onQualityCheck,
-}: Omit<Props, "result" | "outdated"> & { overCap: boolean }) {
+}: Omit<Props, "outdated">) {
   const issues = [...(check?.issues ?? []), ...(reviewIssues ?? [])].sort(
     (a, b) => Number(b.severity === "blocking") - Number(a.severity === "blocking"),
   );

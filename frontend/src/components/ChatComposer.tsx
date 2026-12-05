@@ -1,5 +1,3 @@
-"use client";
-
 import type { KeyboardEvent, RefObject } from "react";
 
 const MAX_ROWS_HEIGHT = 200; // px

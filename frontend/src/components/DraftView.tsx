@@ -1,5 +1,3 @@
-"use client";
-
 import { useState } from "react";
 
 import { ClaimEditor } from "@/components/ClaimEditor";
@@ -49,7 +47,7 @@ export function DraftView(props: Props) {
     <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
       <div className="mx-auto flex max-w-4xl flex-col gap-3">
         <DraftStatus
-          result={result}
+          overCap={result.check.over_cap}
           check={props.check}
           reviewIssues={props.reviewIssues}
           checkError={props.checkError}
