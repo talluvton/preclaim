@@ -78,7 +78,7 @@ export function ClaimEditor({ claim, claimAmount, onChange }: Props) {
         </fieldset>
       </Group>
 
-      <Group title="נימוקי התביעה" hint="כל פסקה, מופרדת בשורה ריקה, היא נימוק ממוספר בטופס.">
+      <Group title="נימוקי התביעה" hint="כל פסקה, מופרדת בשורה ריקה, היא נימוק ממוספר בטופס. המספור נוסף אוטומטית, ואין צורך להקליד אותו.">
         {(Object.keys(NARRATIVE_TITLES) as NarrativeKey[]).map((key) => (
           <TextArea
             key={key}

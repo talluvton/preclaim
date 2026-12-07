@@ -128,7 +128,8 @@ uv run --env-file .env pytest -m live -s           # opt-in live evaluations: sp
 uv run python scripts/render_sample_pdfs.py        # sample PDFs and PNGs in backend/test-artifacts/pdf/
 
 cd ../frontend
-npm run lint ; npx tsc --noEmit ; npm run build
+npm test                                           # numbering shared with the PDF (Node 22+)
+npm run build ; npm run lint ; npx tsc --noEmit    # tsc after a build (Next.js generates types)
 ```
 
 `uv run pytest` never calls the Anthropic API: it deselects the live tests, the
@@ -163,7 +164,12 @@ with `-k`. They write transcripts, drafts and PDFs to `backend/test-artifacts/li
   typed name only: not a digital, cryptographic or legally verified
   signature. Missing details or placeholders mean no signature.
 - **Nothing is cut:** content that does not fit continues on pages appended
-  after page 9. A notice page ("הערות לטיוטה", not part of the form, to be removed
+  after page 9. The numbered lists (claim reasons, documents, witnesses) fill
+  the form's slots in order while each item fits its own slot; the next slot
+  then points to the continuation page, where the rest of the list continues
+  with the same numbers. A number the user typed at the start of an item is
+  not repeated, and lines the user numbered consecutively count as separate
+  items, in the preview, the Markdown and the PDF alike. A notice page ("הערות לטיוטה", not part of the form, to be removed
   before filing) comes first when the draft has missing details, current
   findings of the deterministic checks or the AI review (blocking or
   warnings), an over-cap amount, a changed amount, an outdated draft, or checks

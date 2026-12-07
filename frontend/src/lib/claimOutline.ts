@@ -1,4 +1,5 @@
 import { formatIls } from "@/lib/format";
+import { listItems, numberedItems } from "@/lib/numberedItems";
 import {
   COURT_BASIS_LABELS,
   DEMAND_LABELS,
@@ -68,13 +69,13 @@ export function claimOutline(claim: ClaimDraft, claimAmount: string | null): Out
   // The form's numbered "נימוקי התביעה": facts, then grounds, then relief, numbered on.
   let next = 1;
   for (const key of Object.keys(NARRATIVE_TITLES) as NarrativeKey[]) {
-    const items = paragraphs(claim[key]);
+    const items = numberedItems(claim[key], next);
     sections.push({ title: NARRATIVE_TITLES[key], items, start: next });
     next += items.length;
   }
 
-  sections.push({ title: "רשימת מסמכים", items: lines(claim.appendices), empty: "לא צוינו מסמכים." });
-  sections.push({ title: "רשימת עדים", items: lines(claim.witnesses), empty: "לא צוינו עדים." });
+  sections.push({ title: "רשימת מסמכים", items: listItems(claim.appendices), empty: "לא צוינו מסמכים." });
+  sections.push({ title: "רשימת עדים", items: listItems(claim.witnesses), empty: "לא צוינו עדים." });
   sections.push({
     title: "שאלות נוספות",
     rows: [
@@ -129,18 +130,4 @@ function partyRows(party: Party, defendant: boolean): [string, string][] {
   optional("כתובת דוא״ל", party.email);
   if (party.minor) rows.push(["קטין/ה", "כן"]);
   return rows;
-}
-
-function paragraphs(text: string): string[] {
-  return text
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-}
-
-function lines(text: string): string[] {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
 }

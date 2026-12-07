@@ -1,7 +1,9 @@
 """The filled official form (PDF export) and the right-to-left text helper."""
 
+import json
 from decimal import Decimal
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from pypdf import PdfReader
@@ -80,15 +82,118 @@ def test_missing_amount_is_a_placeholder_never_invented() -> None:
     assert "[להשלים: סכום התביעה]" in _text(reader, 4)  # page 4 after the notice page
 
 
-def test_overflowing_list_moves_whole_to_continuation_pages() -> None:
+def test_long_sample_continues_without_cutting() -> None:
     reader = _render(samples()["long"], review=[])
     assert len(reader.pages) > pdf_service.FORM_PAGES
     continuation = "".join(
         _text(reader, i) for i in range(pdf_service.FORM_PAGES, len(reader.pages))
     )
+    # The first reason fits no slot, so the reasons start on the continuation pages.
     assert pdf_service.LIST_ON_CONTINUATION in _text(reader, 3)
     assert continuation.count("Example") == LONG_PARAGRAPH.count("Example")  # nothing cut
-    assert continuation.count("מסמך מספר") == 8
+    # Documents 1-5 stay on page 6; slot 6 points on; 6-8 continue.
+    assert _text(reader, 5).count("מסמך מספר") == 5
+    assert continuation.count("מסמך מספר") == 3
+
+
+# --- Numbered lists: the form's slots in order, the rest on continuation pages ----------
+
+LONG_REASON = "פירוט " + "מילה " * 120  # taller than any reason slot, even at 9pt
+
+
+def _form(draft) -> tuple[list[str], list[tuple[str, str]]]:
+    """The text of each page of the form (page 1 first) and the continuation sections."""
+    form = pdf_service._Form()
+    pdf_service._fill(form, draft, AMOUNT)
+    reader = PdfReader(BytesIO(render_claim_pdf(draft, AMOUNT, [])))
+    return [page.extract_text() for page in reader.pages], form.continuation
+
+
+def _tokens(count: int) -> list[str]:
+    return [f"R{i:02d}" for i in range(1, count + 1)]
+
+
+@pytest.mark.parametrize(
+    ("long_at", "count", "on_form"),
+    [
+        (None, 8, 8),  # short: everything on the form
+        (None, 12, 9),  # more than 10: 1-9 on the form, a pointer in slot 10
+        (4, 7, 3),  # reason 4 is too tall: 1-3 on the form, a pointer in slot 4
+        (1, 5, 0),  # the first reason is too tall: all on the continuation pages
+    ],
+)
+def test_reasons_fill_the_form_in_order_and_continue(long_at, count, on_form) -> None:
+    paragraphs = [
+        f"נימוק {token} {LONG_REASON if i == long_at else 'קצר.'}"
+        for i, token in enumerate(_tokens(count), 1)
+    ]
+    # Spread over the three sections, numbered on: 1-2 facts, 3 grounds, the rest relief.
+    draft = claim(
+        factual_background="\n\n".join(paragraphs[:2]),
+        cause_of_action=paragraphs[2],
+        requested_relief="\n\n".join(paragraphs[3:]),
+    )
+    pages, continuation = _form(draft)
+    form, extra = "".join(pages[: pdf_service.FORM_PAGES]), "".join(pages[pdf_service.FORM_PAGES :])
+    tokens = _tokens(count)
+    # Every reason exactly once, nothing cut: the form has 1..on_form, the rest continues.
+    assert all(form.count(t) == 1 and extra.count(t) == 0 for t in tokens[:on_form])
+    assert all(form.count(t) == 0 and extra.count(t) == 1 for t in tokens[on_form:])
+    assert extra.count("מילה") == (LONG_REASON.count("מילה") if long_at else 0)
+    if on_form == count:
+        assert continuation == [] and len(pages) == pdf_service.FORM_PAGES
+        return
+    # The continuation numbers on from the form's slots.
+    (heading, text), *_ = [s for s in continuation if s[0].startswith("נימוקי התביעה")]
+    numbers = [int(line.split(".")[0]) for line in text.split("\n") if line[:1].isdigit()]
+    assert numbers == list(range(on_form + 1, count + 1))
+    assert heading.endswith(pdf_service.CONTINUED) == (on_form > 0)
+    pointer_page = pages[4] if on_form >= 6 else pages[3]  # slots 7-10 are on page 5
+    assert "ראו דף המשך" in pointer_page or pdf_service.LIST_ON_CONTINUATION in pointer_page
+
+
+@pytest.mark.parametrize("separator", ["\n", "\n\n"])
+def test_typed_numbers_are_neither_doubled_nor_merged(separator: str) -> None:
+    """An edited draft with its own numbers: eight reasons, each in its own slot."""
+    tokens = _tokens(8)
+    lines = [f"{i}. נימוק {t} קצר." for i, t in enumerate(tokens, 1)]
+    draft = claim(
+        factual_background=separator.join(lines[:5]),
+        cause_of_action=separator.join(lines[5:7]),
+        requested_relief=lines[7],
+    )
+    assert pdf_service.reasons(draft) == [f"נימוק {t} קצר." for t in tokens]
+    pages, continuation = _form(draft)
+    assert continuation == [] and len(pages) == pdf_service.FORM_PAGES
+    assert all("".join(pages).count(t) == 1 for t in tokens)
+
+
+def test_documents_and_witnesses_continue_after_their_slots() -> None:
+    draft = claim(
+        appendices="\n".join(f"מסמך D{i}" for i in range(1, 9)),  # 6 slots
+        witnesses="\n".join(f"{i}. עד W{i}" for i in range(1, 6)),  # 3 slots
+    )
+    pages, continuation = _form(draft)
+    sections = dict(continuation)
+    assert all(pages[5].count(f"D{i}") == 1 for i in range(1, 6))
+    assert sections["רשימת מסמכים (המשך)"] == "6. מסמך D6\n7. מסמך D7\n8. מסמך D8"
+    assert all(pages[5].count(f"W{i}") == 1 for i in range(1, 3))
+    assert sections["רשימת עדים (המשך)"] == "3. עד W3\n4. עד W4\n5. עד W5"
+
+
+_CASES = json.loads((Path(__file__).parent / "numbering_cases.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("case", _CASES["reasons"], ids=lambda c: c["name"])
+def test_reason_numbering_matches_the_preview(case: dict) -> None:
+    """The same cases are checked against the preview (frontend numberedItems.test.mjs)."""
+    sections = {k: case[k] for k in ("factual_background", "cause_of_action", "requested_relief")}
+    assert pdf_service.reasons(claim(**sections)) == case["expected"]
+
+
+@pytest.mark.parametrize("case", _CASES["lists"], ids=lambda c: c["name"])
+def test_list_numbering_matches_the_preview(case: dict) -> None:
+    assert pdf_service.list_items(case["text"]) == case["expected"]
 
 
 def test_extra_parties_continue_and_none_is_omitted() -> None:

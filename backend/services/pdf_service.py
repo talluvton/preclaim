@@ -5,9 +5,11 @@ fields, so the draft is drawn onto it at fixed coordinates measured from the
 template. Nothing is ever cut: a value that does not fit its field at 10pt or 9pt
 is replaced by a pointer and written in full on continuation pages, which are
 appended after page 9 so that the form's "עמוד X מתוך 9" footers stay correct. A
-list (claim reasons, documents, witnesses) moves to the continuation pages as a
-whole, never split. A notice page for the user's review is placed first when
-there is anything to report.
+numbered list (claim reasons, documents, witnesses) fills the form's numbered slots
+in order while each item fits its own slot; from the first item that does not fit,
+or when the slots run out, one slot points to the continuation pages and the rest of
+the list continues there in order, with the same numbers. An item is never split.
+A notice page for the user's review is placed first when there is anything to report.
 
 Never filled: the case number and the dates. The three signature places get a textual
 signature (the first plaintiff's name and ID number) only when the user explicitly
@@ -46,6 +48,7 @@ INK = (0.09, 0.2, 0.34)
 PLACEHOLDER_INK = (0.47, 0.31, 0.0)
 SEE_CONTINUATION = "ראו דף המשך"
 LIST_ON_CONTINUATION = "פירוט מלא בדף ההמשך"
+CONTINUED = "(המשך)"
 
 NOTICE_TITLE = "הערות לטיוטה"
 NOTICE_TEXT = "דף זה נועד לעיונך בלבד ואינו חלק מטופס כתב התביעה הרשמי. יש להסיר אותו לפני ההגשה."
@@ -338,18 +341,33 @@ class _Form:
         _draw_fitted(self.canvas(page), fitted, rect)
 
     def items(self, page_slots: list[tuple[int, Rect]], items: list[str], heading: str) -> None:
-        """A numbered list in the form's slots, or entirely on the continuation pages."""
-        if not items:
+        """A numbered list in the form's numbered slots, item N in slot N. The items
+        that fit their own slots, up to the first one that does not, stay on the form;
+        if any are left, the next slot points to the continuation pages, where the rest
+        continues in order with the same numbers."""
+        fitted: list[tuple[float, list[str]]] = []
+        for item, (_, rect) in zip(items, page_slots, strict=False):
+            fit = _fit(item, rect)
+            if fit is None:
+                break
+            fitted.append(fit)
+        if len(fitted) < len(items):
+            fitted = fitted[: len(page_slots) - 1]  # keep a slot for the pointer
+        for (page, rect), fit in zip(page_slots, fitted, strict=False):
+            _draw_fitted(self.canvas(page), fit, rect)
+        placed = len(fitted)
+        if placed == len(items):
             return
-        fitted = [_fit(item, rect) for item, (_, rect) in zip(items, page_slots, strict=False)]
-        if len(items) <= len(page_slots) and all(fitted):
-            for (page, rect), fit in zip(page_slots, fitted, strict=False):
-                _draw_fitted(self.canvas(page), fit, rect)  # type: ignore[arg-type]
-            return
-        numbered = "\n".join(f"{i}. {item}" for i, item in enumerate(items, 1))
-        self.continuation.append((heading, numbered))
-        page, rect = page_slots[0]
-        _draw_fitted(self.canvas(page), _fit(LIST_ON_CONTINUATION, rect), rect)  # type: ignore[arg-type]
+        rest = "\n".join(f"{i}. {item}" for i, item in enumerate(items[placed:], placed + 1))
+        if placed == 0:
+            pointer = LIST_ON_CONTINUATION
+        elif placed + 1 == len(items):
+            pointer = f"סעיף {placed + 1}: ראו דף המשך"
+        else:
+            pointer = f"סעיפים {placed + 1} עד {len(items)}: ראו דף המשך"
+        self.continuation.append((f"{heading} {CONTINUED}" if placed else heading, rest))
+        page, rect = page_slots[placed]
+        _draw_fitted(self.canvas(page), _fit(pointer, rect), rect)  # type: ignore[arg-type]
 
     def caption(self, page: int, rect: Rect, text: str) -> None:
         """A short note in small type, on one line; left out if it does not fit."""
@@ -400,13 +418,63 @@ def _lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
+# Numbering the user typed: "3." or "3)" and a space at the start of a line. A date
+# ("5.11.2026"), an amount ("3,200") or a year ("2026.") never matches. The same rules
+# are in frontend/src/lib/numberedItems.ts, so the preview, the Markdown and the PDF
+# number a draft alike; tests/numbering_cases.json is checked against both.
+_TYPED_NUMBER = re.compile(r"([0-9]{1,3})[.)]\s+")
+
+
+def _typed_number(line: str) -> int | None:
+    match = _TYPED_NUMBER.match(line.lstrip())
+    return int(match.group(1)) if match else None
+
+
+def _split_numbered(paragraph: str) -> list[str]:
+    """A paragraph whose first line starts with a typed number is split before each
+    line that starts with the next number (3., then 4., ...). Other line breaks stay."""
+    lines = paragraph.split("\n")
+    number = _typed_number(lines[0])
+    if number is None:
+        return [paragraph]
+    items = [[lines[0]]]
+    for line in lines[1:]:
+        if _typed_number(line) == number + 1:
+            number += 1
+            items.append([line])
+        else:
+            items[-1].append(line)
+    return ["\n".join(item).strip() for item in items]
+
+
+def _without_typed_number(item: str, *numbers: int) -> str:
+    """The item without a typed number that repeats the number the list gives it."""
+    match = _TYPED_NUMBER.match(item)
+    if match and int(match.group(1)) in numbers and item[match.end() :].strip():
+        return item[match.end() :].strip()
+    return item
+
+
+def numbered_items(text: str, start: int = 1) -> list[str]:
+    """The numbered items of a narrative section whose first item is number `start`:
+    paragraphs separated by a blank line, and lines the user numbered consecutively. A
+    typed number equal to the item's number in the claim or in its section is dropped."""
+    items = [item for paragraph in _paragraphs(text) for item in _split_numbered(paragraph)]
+    return [_without_typed_number(item, start + i, i + 1) for i, item in enumerate(items)]
+
+
+def list_items(text: str) -> list[str]:
+    """One item per line (documents, witnesses), without a typed number equal to its own."""
+    return [_without_typed_number(line, i) for i, line in enumerate(_lines(text), 1)]
+
+
 def reasons(draft: ClaimDraft) -> list[str]:
-    """The claim reasons in the form's numbered list: facts, then grounds, then relief."""
-    return [
-        paragraph
-        for section in (draft.factual_background, draft.cause_of_action, draft.requested_relief)
-        for paragraph in _paragraphs(section)
-    ]
+    """The claim reasons in the form's numbered list: facts, then grounds, then relief,
+    numbered on across the three sections."""
+    items: list[str] = []
+    for section in (draft.factual_background, draft.cause_of_action, draft.requested_relief):
+        items += numbered_items(section, len(items) + 1)
+    return items
 
 
 def _fill(form: _Form, draft: ClaimDraft, amount: Decimal | None) -> None:
@@ -459,8 +527,8 @@ def _fill(form: _Form, draft: ClaimDraft, amount: Decimal | None) -> None:
     form.items(REASON_SLOTS, reasons(draft), "נימוקי התביעה")
     if draft.claims_last_year is not None:
         form.text(4, CLAIMS_LAST_YEAR, str(draft.claims_last_year), "מספר תביעות בשנה האחרונה")
-    form.items([(5, r) for r in DOCUMENT_SLOTS], _lines(draft.appendices), "רשימת מסמכים")
-    form.items([(5, r) for r in WITNESS_SLOTS], _lines(draft.witnesses), "רשימת עדים")
+    form.items([(5, r) for r in DOCUMENT_SLOTS], list_items(draft.appendices), "רשימת מסמכים")
+    form.items([(5, r) for r in WITNESS_SLOTS], list_items(draft.witnesses), "רשימת עדים")
     if draft.court_basis:
         _mark(form.canvas(6), COURT_BASIS[draft.court_basis])
     form.text(6, COURT_LOCALITY, draft.court_locality, "היישוב שעליו התבססה הבחירה")

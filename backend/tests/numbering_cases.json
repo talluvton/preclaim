@@ -1,0 +1,88 @@
+{
+  "_comment": "How a draft's text becomes numbered items. Checked against the PDF (tests/test_pdf.py) and the preview and Markdown outline (frontend/src/lib/numberedItems.test.mjs), so both number every draft alike. Synthetic text only.",
+  "reasons": [
+    {
+      "name": "paragraphs separated by blank lines",
+      "factual_background": "ביום 5.11.2026 רכשה התובעת מזגן.\n\nהמזגן התקלקל.",
+      "cause_of_action": "הנתבעת מכרה מוצר פגום.",
+      "requested_relief": "לחייב את הנתבעת לשלם 3,200 ₪.",
+      "expected": [
+        "ביום 5.11.2026 רכשה התובעת מזגן.",
+        "המזגן התקלקל.",
+        "הנתבעת מכרה מוצר פגום.",
+        "לחייב את הנתבעת לשלם 3,200 ₪."
+      ]
+    },
+    {
+      "name": "typed numbers, numbered on across sections, blank lines",
+      "factual_background": "1. רכשתי מזגן.\n\n2. המזגן התקלקל.",
+      "cause_of_action": "3. המוצר פגום.",
+      "requested_relief": "4) לחייב את הנתבעת לשלם.",
+      "expected": ["רכשתי מזגן.", "המזגן התקלקל.", "המוצר פגום.", "לחייב את הנתבעת לשלם."]
+    },
+    {
+      "name": "typed numbers, single line breaks",
+      "factual_background": "1. רכשתי מזגן.\n2. המזגן התקלקל.\n3. פניתי לחנות.",
+      "cause_of_action": "4. המוצר פגום.\n5. החנות סירבה לתקן.",
+      "requested_relief": "6. לחייב את הנתבעת לשלם.",
+      "expected": [
+        "רכשתי מזגן.",
+        "המזגן התקלקל.",
+        "פניתי לחנות.",
+        "המוצר פגום.",
+        "החנות סירבה לתקן.",
+        "לחייב את הנתבעת לשלם."
+      ]
+    },
+    {
+      "name": "typed numbers restarting in each section",
+      "factual_background": "1. רכשתי מזגן.\n2. המזגן התקלקל.",
+      "cause_of_action": "1. המוצר פגום.",
+      "requested_relief": "1. לחייב את הנתבעת לשלם.",
+      "expected": ["רכשתי מזגן.", "המזגן התקלקל.", "המוצר פגום.", "לחייב את הנתבעת לשלם."]
+    },
+    {
+      "name": "line breaks inside a paragraph are kept",
+      "factual_background": "1. רכשתי מזגן.\nהקבלה מצורפת.\n2. המזגן התקלקל.",
+      "cause_of_action": "",
+      "requested_relief": "בית המשפט מתבקש:\n1. לחייב את הנתבעת לשלם 3,200 ₪.\n2. לחייב את הנתבעת בהוצאות.",
+      "expected": [
+        "רכשתי מזגן.\nהקבלה מצורפת.",
+        "המזגן התקלקל.",
+        "בית המשפט מתבקש:\n1. לחייב את הנתבעת לשלם 3,200 ₪.\n2. לחייב את הנתבעת בהוצאות."
+      ]
+    },
+    {
+      "name": "dates, amounts and other numbers are content",
+      "factual_background": "5.11.2026 הוא יום הרכישה.\n\n3,200 ₪ שולמו במזומן.\n\n2026. שנה קשה.\n\n3 טכנאים ביקרו בבית.\n\n12.5 שעות המתנתי.",
+      "cause_of_action": "",
+      "requested_relief": "",
+      "expected": [
+        "5.11.2026 הוא יום הרכישה.",
+        "3,200 ₪ שולמו במזומן.",
+        "2026. שנה קשה.",
+        "3 טכנאים ביקרו בבית.",
+        "12.5 שעות המתנתי."
+      ]
+    },
+    {
+      "name": "a typed number that is not the item's own, or not consecutive, stays",
+      "factual_background": "7. רכשתי מזגן.\n9. המזגן התקלקל.",
+      "cause_of_action": "",
+      "requested_relief": "",
+      "expected": ["7. רכשתי מזגן.\n9. המזגן התקלקל."]
+    }
+  ],
+  "lists": [
+    {
+      "name": "typed numbers",
+      "text": "1. קבלה על הרכישה\n2) צילומי מסך",
+      "expected": ["קבלה על הרכישה", "צילומי מסך"]
+    },
+    {
+      "name": "numbers that are content",
+      "text": "קבלה מיום 5.11.2026\n3 תמונות של המזגן\n1. הודעה לחנות",
+      "expected": ["קבלה מיום 5.11.2026", "3 תמונות של המזגן", "1. הודעה לחנות"]
+    }
+  ]
+}

@@ -204,7 +204,8 @@ Markdown and the PDF of that draft show it, so the document agrees with its own
 text; when the conversation's amount changes later, the draft is reported as
 outdated with both amounts, the quality checks compare it with the current
 amount, and a new draft takes the current amount. Narrative paragraphs are
-separated by blank lines and numbered by the renderers, as the form's numbered
+separated by blank lines (or numbered consecutively by the user on single lines)
+and numbered by the renderers, as the form's numbered
 "נימוקי התביעה" (facts, then grounds, then relief). Signing dates and the case
 number have no field and are never filled. `claims_last_year` is one field;
 with several plaintiffs it holds the first plaintiff's count, an application
@@ -372,8 +373,18 @@ legal advice.
   filled. It is a typed name, not a digital or legally verified signature.
   Nothing is cut: a field that does not fit at 10pt or 9pt shows "ראו דף
   המשך" and continues on continuation pages appended after page 9 (so the
-  form's "עמוד X מתוך 9" footers stay right); the reasons, documents and
-  witnesses lists move there as a whole; parties beyond the form's two slots
+  form's "עמוד X מתוך 9" footers stay right). The reasons, documents and
+  witnesses lists fill the form's numbered slots in order, item N in slot N,
+  while each item fits its own slot; from the first item that does not fit, or
+  when the slots run out (10 reasons, 6 documents, 3 witnesses), the next slot
+  points to the continuation pages ("סעיפים N עד M: ראו דף המשך") and the rest
+  of the list continues there in order with the same numbers, never split and
+  never repeated. Items are paragraphs separated by a blank line, plus lines
+  the user numbered consecutively ("1.", "2." on single lines); a typed number
+  equal to the item's own number is dropped, so it is not shown twice. The
+  preview and Markdown (`lib/numberedItems.ts`) and the PDF
+  (`pdf_service.numbered_items`) apply the same rules, checked against the
+  shared cases in `backend/tests/numbering_cases.json`. Parties beyond the form's two slots
   per table continue there and the form's "attached" box is ticked; a
   defendant of unknown kind is placed only there, with a note. The form puts
   individual defendants (page 2) before organizations (page 3), so with
@@ -424,7 +435,8 @@ example for drafting) and the live evals are done in M5.
   approval: `uv run pytest` deselects them, and an autouse fixture in
   `tests/conftest.py` points the SDK at a closed local port for every other
   test.
-- **Frontend:** lint, typecheck, build, and a manual PDF verification pass.
+- **Frontend:** lint, typecheck, build, `npm test` (the numbering rules, against
+  the cases the PDF is tested with), and a manual PDF verification pass.
 - All personal data in tests is synthetic.
 
 ## 11. Milestones
