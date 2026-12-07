@@ -41,7 +41,8 @@ FastAPI (stateless)
    POST /api/export/pdf the current draft filled into the official form (טופס 114);
                        checks recomputed; no Anthropic API call
    ▼
-Anthropic Messages API (structured outputs; used by /api/chat, /api/draft, /api/review)
+Anthropic Messages API (structured outputs; used by /api/chat, /api/draft, /api/review;
+                         the court lookup runs in the SDK's tool runner)
 
 Markdown export runs in the browser; the PDF is built in memory by the backend.
 ```
@@ -64,7 +65,7 @@ backend/
   models/documents.py           ClaimDraft, review and validation results
   routes/chat.py                health, chat
   routes/documents.py           draft, review, validate, export/pdf
-  services/ai_service.py        Anthropic client, tool loop, court lookup tool,
+  services/ai_service.py        Anthropic client, court lookup tool (@beta_tool),
                                 prompt loading, interview turn
   services/document_service.py  draft generation, QA orchestration, PDF export
   services/pdf_service.py       fills the official form template (layout, overflow,
@@ -177,9 +178,11 @@ Flow:
    give; attachments only for evidence the user said they have.
 3. Deterministic checks, then one LLM review.
 4. If blocking issues exist: one repair (the draft prompt with the current
-   draft and the blocking issues only), then the deterministic checks and a
-   final review; warnings are not sent to the repair and stay in the results.
-   No further repairs.
+   draft, the blocking issues, and the review's warnings, which it fixes only
+   where the conversation allows), then the deterministic checks and a final
+   review. The checks' warnings (for example a missing email) are not sent:
+   they cannot be fixed without inventing details, and they stay in the
+   results. No further repairs, and no call only for a warning.
 5. Return the draft with its completeness, the remaining issues, and whether
    it passed the checks. Completeness is determined by the backend: a draft
    is complete only with a valid claim amount and no placeholders. A draft
@@ -225,10 +228,16 @@ the district(s) and their small claims courts (`found`, `ambiguous`), or up to
 five official names as suggestions (`not_found`); the user chooses, and may
 defer the choice. Names are kept exactly as published (including a truncated
 one); normalization is for comparison only. A court whose official name says
-it holds no hearings is flagged `reception_only`. The tool loop allows two
-rounds per call; after that the model must answer without tools
-(`tool_choice: none`). Logs record the tool name and result status only,
-never the locality.
+it holds no hearings is flagged `reception_only`. The tool is a `@beta_tool`
+function (schema and input validation from its typed signature and docstring),
+run by the SDK's tool runner with `thread=False`, so each request carries the
+full history and no conversation is kept by Anthropic between requests. The
+runner allows two tool rounds per call; after that the model must answer
+without tools (`tool_choice: none`), with a hard limit of three requests.
+Calls without tools (draft, review) use `messages.parse`. Logs record the tool
+name and result status only, never the locality: the SDK's runner would log a
+failed call's traceback, which quotes the input, so `main.py` silences it and
+caps the SDK and HTTP loggers at INFO (they log request bodies at DEBUG).
 
 ## 7. Draft checks and quality review
 
@@ -257,7 +266,13 @@ legal verification and never guarantee legal correctness.
 - **AI quality review (LLM):** unsupported or invented facts,
   inconsistencies, wrong amounts, missing important information, unresolved
   contradictions, wrong attachment references, unclear or unprofessional
-  Hebrew.
+  Hebrew. The prompt judges meaning, not wording: a faithful paraphrase or
+  summary is supported, while anything that adds a fact, reason, certainty or
+  legal characterisation (for example "ביחד ולחוד" when the user only said
+  they sue both) is not. Three explicit levels: blocking (material errors),
+  warning (something the user should act on: omitted important information,
+  misleading ambiguity, confused parties), and not an issue (paraphrase,
+  reasonable repetition, style). A clean draft gets an empty list.
 
 Check results apply only to the draft version they checked. When the user
 edits the draft, both its previous quality review and its deterministic
@@ -287,12 +302,16 @@ legal advice.
 
 - Every error returns a Hebrew message. LLM failures map to clear statuses:
   not configured, unavailable (connection errors and timeouts), rate limited,
-  billing (402, or the monthly spend cap), authentication or permission
-  (401, 403), or bad response (server errors, refusal, truncation, and
-  invalid structured output after one retry). They are classified by status,
-  error type and error code, never by the provider's message, which is not
-  logged or shown. The SDK retries only rate limits, timeouts and server
-  errors; nothing in the application retries a failed call, and the user can
+  billing (402, the monthly spend cap, or an exhausted credit balance),
+  authentication or permission (401, 403), or bad response (other 400s,
+  server errors, and refused, truncated or invalid structured output after one
+  retry: the SDK's parsing cannot tell them apart). They are classified by the
+  SDK's error classes, never by the provider's message, which is not logged or
+  shown. The one exception: an exhausted credit balance is a 400
+  `invalid_request_error` with no error code, recognised by its message
+  ("credit balance"), for the classification only. The SDK retries only rate
+  limits, timeouts and server errors; apart from the one retry of invalid
+  output, nothing in the application retries a failed call, and the user can
   retry once the problem is resolved.
 - Logs contain only event names, counts, flags, latency and token usage —
   never message text, personal details, amounts tied to people, or secrets.
@@ -388,13 +407,23 @@ example for drafting) and the live evals are done in M5.
     words, corrections and withdrawals, cap boundaries and acknowledgement.
   - `test_chat.py`: `/api/chat` with a mocked LLM: history passed to the
     LLM, amount and readiness safeguards, essential errors, health.
-  - `test_llm.py`: the Anthropic client's retry and error mapping, and
-    rejection of invalid structured output.
+  - `test_llm.py`: the Anthropic client over a mocked Messages API (the
+    real SDK parses the responses): structured output and its one retry,
+    error mapping, the tool runner's rounds, statelessness and invalid input,
+    and that no tool input, conversation text or key reaches the logs at DEBUG.
 - **Live evals (`pytest -m live`, opt-in, `test_live.py`):** the
   air-conditioner scenario, a rental deposit, and a moving company over the
   cap (`tests/scenarios/`). Python checks amounts and cap status; question
   quality and Hebrew are judged from transcripts saved to `test-artifacts/`
-  (gitignored).
+  (gitignored). Draft and review prompt cases on fixed conversations: a complete
+  interview with two defendants who blame each other gives a draft that
+  passes with no findings and no "ביחד ולחוד"; the review accepts a clean draft,
+  a paraphrase and reasonable repetition, blocks an invented fact, a wrong
+  amount and an edited contradiction, and warns about a detail added in editing.
+  They spend API credits, so they run only deliberately, with the user's
+  approval: `uv run pytest` deselects them, and an autouse fixture in
+  `tests/conftest.py` points the SDK at a closed local port for every other
+  test.
 - **Frontend:** lint, typecheck, build, and a manual PDF verification pass.
 - All personal data in tests is synthetic.
 
@@ -576,6 +605,26 @@ are deferred to M5.
    backend is healthy. `scripts/` holds thin start and stop wrappers for
    Windows (PowerShell) and for macOS and Linux (`sh`). The non-Docker setup
    stays for development.
+
+9. **M9 — Native SDK features.** The hand-written tool loop and response
+   parsing replaced by the Anthropic SDK's own features, on the same locked
+   SDK version: the court lookup as a `@beta_tool` function run by the tool
+   runner (`thread=False`; two rounds, then `tool_choice: none`; a hard
+   iteration limit), `messages.parse` for the calls without tools, and errors
+   classified by the SDK's error classes. Removed: the `Tool` dataclass, the
+   manual tool schema, `tool_use`/`tool_result` construction and the loop.
+   The SDK's own loggers are capped so that no tool input or conversation
+   text is logged, even at DEBUG. Verified against the real API before the
+   change.
+10. **M10 — Draft and review prompt precision.** Prompt changes only, plus the
+   repair input: the facts are told once (the cause of action refers back);
+   faithful paraphrase is accepted and never adds a fact, reason or legal
+   characterisation; two defendants who blame each other are described
+   neutrally; the review's three levels and the edited mode's contradiction
+   vs. new detail made explicit; the one repair also receives the review's
+   warnings. Measured on the real model, repeated runs: review cases 28/28
+   as expected (25/28 before: an edited contradiction was often only a
+   warning); generated drafts passed with no findings and no repair.
 
 ## 12. Acceptance criteria
 

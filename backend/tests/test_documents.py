@@ -199,7 +199,7 @@ def test_draft_is_checked_reviewed_and_repaired_at_most_once(client, fake_llm: F
     assert all(call["tools"] == [] for call in fake_llm.calls)
 
 
-def test_repair_gets_only_blocking_issues_and_warnings_stay_reported(
+def test_repair_gets_the_review_findings_but_not_unfixable_check_warnings(
     client, fake_llm: FakeLLM
 ) -> None:
     warning = DraftIssue(section="general", severity="warning", message="ניסוח שאפשר לשפר.")
@@ -207,8 +207,8 @@ def test_repair_gets_only_blocking_issues_and_warnings_stay_reported(
     fake_llm.outputs = [no_email, _review(BLOCKING, warning), no_email, _review(warning)]
     body = client.post("/api/draft", json={"messages": MESSAGES, "claim_amount": "3200"}).json()
     repair_input = fake_llm.calls[2]["messages"][0].content
-    assert BLOCKING.message in repair_input
-    assert warning.message not in repair_input and "דוא״ל" not in repair_input
+    assert BLOCKING.message in repair_input and warning.message in repair_input
+    assert "דוא״ל" not in repair_input
     # The warnings are still in the final result for the user.
     assert body["repaired"] and body["passed"]
     assert [i["message"] for i in body["review_issues"]] == [warning.message]
@@ -228,3 +228,4 @@ def test_review_uses_the_edited_mode_only_for_edited_drafts(client, fake_llm: Fa
     client.post("/api/review", json=payload)
     assert "Mode: edited" in fake_llm.calls[0]["system"]
     assert "Mode: generated" in fake_llm.calls[1]["system"]
+    assert len(fake_llm.calls) == 2  # one review call each: the user's text is never repaired

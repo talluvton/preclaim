@@ -122,17 +122,22 @@ model, not environment variables.
 
 ```powershell
 cd backend
-uv run pytest -q                                   # mocked LLM
+uv run pytest -q                                   # mocked LLM, no API calls, free
 uv run ruff check . ; uv run ruff format --check .
-uv run --env-file .env pytest -m live -s           # opt-in live evaluations
+uv run --env-file .env pytest -m live -s           # opt-in live evaluations: spends credits
 uv run python scripts/render_sample_pdfs.py        # sample PDFs and PNGs in backend/test-artifacts/pdf/
 
 cd ../frontend
 npm run lint ; npx tsc --noEmit ; npm run build
 ```
 
-The live evaluations write transcripts, drafts and PDFs to
-`backend/test-artifacts/live/`. All test data is synthetic.
+`uv run pytest` never calls the Anthropic API: it deselects the live tests, the
+other tests use a fake model or mocked HTTP responses, and their SDK base URL points
+at a closed local port, so even a key in the environment cannot be used. The live
+evaluations run only with `-m live` and a key, and they spend API credits (the
+approximate number of calls is in `backend/tests/test_live.py`); select single cases
+with `-k`. They write transcripts, drafts and PDFs to `backend/test-artifacts/live/`
+(gitignored). All test data is synthetic.
 
 ## The official form
 
@@ -227,7 +232,14 @@ licence notice and allowing it to be replaced.
 - **API errors:** billing, authentication, rate-limit and connection errors
   each get their own Hebrew message, and the user can retry once the problem
   is resolved. A 429 for the monthly spend cap is still retried by the
-  Anthropic SDK (as any 429) before the billing message appears.
+  Anthropic SDK (as any 429) before the billing message appears. An exhausted
+  credit balance is a 400 with no error code, recognised only by its message
+  text; if Anthropic rewords it, the generic "invalid response" message appears.
+- **Structured output:** the SDK cannot tell truncated or refused output from
+  other invalid output, so each gets the one retry before the error message.
+- **Tool runner:** the court lookup runs in the SDK's beta tool runner;
+  `anthropic` is pinned below the next minor version, so an upgrade is a
+  deliberate step that reruns the tests.
 - **Time limits:** when the browser's time limit for a request runs out, the
   backend is not told to stop; it finishes the call and its result is
   discarded.

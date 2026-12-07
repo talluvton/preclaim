@@ -48,14 +48,20 @@ Use the LLM for understanding. Use Python for enforcement.
 
 ## AI Design
 
-- Use the official Anthropic Python SDK with Pydantic structured outputs.
+- Use the official Anthropic Python SDK and its native features: structured
+  outputs parsed into the Pydantic models (`messages.parse`), and the court
+  lookup as a `@beta_tool` run by the SDK's tool runner (`thread=False`, so
+  every request carries the full history and nothing is kept server-side).
+  The runner is a beta API: `anthropic` is pinned below the next minor version.
 - Three prompts, stored as files: interview, draft, and review.
 - One deterministic tool, `lookup_small_claims_court`, available to the
   interview only: it returns a locality's judicial district and that
   district's small claims courts from versioned official open data
   (backend/resources/). It never decides jurisdiction; the user chooses the court
-  or defers the choice. The tool loop is bounded (two rounds, then an answer
-  without tools), and logs never contain the locality.
+  or defers the choice. The tool runner is bounded (two rounds, then an answer
+  without tools, plus a hard iteration limit), and logs never contain the
+  locality: main.py caps the SDK's own loggers, which would log request bodies
+  at DEBUG and tool input in tracebacks.
 - The LLM returns monetary values in canonical numeric form; Python
   validates them as finite, positive Decimal amounts and conservatively checks
   them against the user's own statements.
@@ -65,7 +71,11 @@ Use the LLM for understanding. Use Python for enforcement.
   explicit placeholders.
 - Check every generated draft deterministically and review it with the
   LLM. Allow at most one repair, followed by deterministic validation
-  and a final review. Never run open-ended review loops.
+  and a final review. Never run open-ended review loops. The review
+  judges meaning, not wording: faithful paraphrase and reasonable
+  repetition are not issues, and a clean draft gets no findings; the
+  application fixes its own wording (in generation, or in the one repair
+  that a blocking issue triggers) instead of leaving it to the user.
 - After editing, the user may explicitly request a quality check of the
   current text: the deterministic checks plus one AI review call per
   request, never automatic, and it never changes, repairs, or regenerates
@@ -178,4 +188,12 @@ Use the LLM for understanding. Use Python for enforcement.
 - Use pytest with a mocked LLM for deterministic behavior, and opt-in live
   evaluations (`-m live`) for real agent behavior on the scenario in
   requirements.md plus at least one more dispute.
+- Real Anthropic API calls spend the user's credits. Never make one without
+  the user's explicit approval for that run: no live tests, live scenarios,
+  prompt evaluations, scripts against the real model, real-model end-to-end
+  checks, or requests to verify the key. When real-model testing seems
+  necessary, explain why, estimate the number of calls (and the cost where
+  possible), and ask first. Automated tests use FakeLLM or mocked HTTP
+  responses; `uv run pytest` deselects the live tests and blocks the API.
+  Never change account or billing settings.
 - Use synthetic personal information only.

@@ -69,10 +69,11 @@ def generate_draft(llm: LLM, request: DraftRequest) -> DraftResponse:
 
     repaired = False
     if _has_blocking(check.issues + review.issues):
-        # Only the blocking issues: warnings (an email the user did not give, a court name
-        # not in the data) often cannot be fixed without inventing something. They stay in
-        # the final check and review results for the user.
-        issues = [i for i in check.issues + review.issues if i.severity == "blocking"]
+        # The blocking issues, and the review's warnings about the application's own text,
+        # which the repair fixes only where the conversation allows: no extra call. The
+        # checks' warnings (an email the user did not give, a court name not in the data)
+        # cannot be fixed without inventing something; they stay for the user.
+        issues = [i for i in check.issues if i.severity == "blocking"] + review.issues
         draft = llm.parse(draft_system, [_input(conversation, draft, issues)], ClaimDraft)
         check = check_draft(draft, amount, cap, user_messages)
         review = llm.parse(review_system, [_input(conversation, draft)], DraftReview)

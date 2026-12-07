@@ -1,17 +1,18 @@
 """Shared test helpers. All personal data in tests is synthetic."""
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from anthropic.lib.tools import BetaFunctionTool
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from config import load_settings
 from main import create_app
 from models.chat import ChatMessage, InterviewReply
-from services.ai_service import Tool
 
 
 @dataclass
@@ -34,7 +35,7 @@ class FakeLLM:
         system: str,
         messages: Sequence[ChatMessage],
         output_model: type,
-        tools: Sequence[Tool] = (),
+        tools: Sequence[BetaFunctionTool[Any]] = (),
     ) -> Any:
         call: dict[str, Any] = {
             "system": system,
@@ -48,7 +49,7 @@ class FakeLLM:
             queued = self.outputs.pop(0)
             assert isinstance(queued, ToolCall)
             tool = next(tool for tool in tools if tool.name == queued.name)
-            call["tool_results"].append(tool.run(tool.input_model.model_validate(queued.input)))
+            call["tool_results"].append(json.loads(tool.call(queued.input)))
         output = self.outputs.pop(0)
         if isinstance(output, Exception):
             raise output
@@ -69,6 +70,15 @@ def reply(
         claim_amount_update=update,  # type: ignore[arg-type]
         claim_amount=amount,
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_api_calls(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Outside the opt-in live tests, no request can reach the Anthropic API, whatever key
+    the environment holds: the SDK's base URL points at a closed local port. Tests that
+    need responses use FakeLLM or a mocked HTTP transport."""
+    if request.node.get_closest_marker("live") is None:
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
 
 
 @pytest.fixture

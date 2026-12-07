@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "PreClaim backend: Hebrew interview agent for Israeli small claims drafts"
 requires-python = ">=3.12"
 dependencies = [
-    "anthropic>=2.16.0",
+    "anthropic>=2.16.0,<2.17",  # the tool runner is a beta API: minor upgrades are reviewed
     "fastapi>=0.165.0",
     "pydantic>=2.14.4",
     "pypdf>=7.2.0",

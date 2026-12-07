@@ -33,6 +33,12 @@ def create_app(settings: Settings | None = None, llm: LLM | None = None) -> Fast
     logging.basicConfig(
         level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
+    # The SDK and its HTTP client log request bodies (conversation text) at DEBUG, and the
+    # tool runner logs a failed tool call with a traceback that quotes the tool input.
+    level = max(logging.INFO, logging.getLevelNamesMapping()[settings.log_level])
+    for name in ("anthropic", "httpx2", "httpcore2"):
+        logging.getLogger(name).setLevel(level)
+    logging.getLogger("anthropic.lib.tools._beta_runner").setLevel(logging.CRITICAL)
 
     if llm is None and settings.anthropic_api_key:
         llm = AnthropicLLM(api_key=settings.anthropic_api_key, model=settings.model)

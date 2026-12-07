@@ -1,23 +1,25 @@
 """Anthropic integration and the interview turn.
 
 One interview turn is one LLM call over the full conversation (plus at most two
-rounds of the deterministic court lookup tool), followed by deterministic
-enforcement of the claim amount and the monetary cap (services/validation.py). Logs
-never contain prompt or conversation text, or tool inputs.
+rounds of the deterministic court lookup tool, run by the SDK's tool runner),
+followed by deterministic enforcement of the claim amount and the monetary cap
+(services/validation.py). Logs never contain prompt or conversation text, or tool
+inputs (main.py also limits the SDK's own loggers).
 """
 
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from decimal import Decimal
 from pathlib import Path
 from string import Template
-from typing import Any, Protocol, TypeVar
+from typing import Annotated, Any, Protocol, TypeVar
 
 import anthropic
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from anthropic import beta_tool
+from anthropic.lib.tools import BetaFunctionTool, ToolError
+from pydantic import BaseModel, Field, ValidationError
 
 from config import LLM_MAX_RETRIES, LLM_MAX_TOKENS, LLM_TIMEOUT_SECONDS
 from models.chat import ChatMessage, ChatRequest, ChatResponse, InterviewReply
@@ -27,7 +29,7 @@ from services.validation import check_cap, format_ils, resolve_claim_amount, val
 logger = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).parents[1] / "prompts"
-MAX_TOOL_ROUNDS = 2
+MAX_TOOL_ROUNDS = 2  # then the model must answer without tools
 
 # Appended to the reply when the amount could not be recorded, so the user is
 # always asked to state it explicitly, whatever the model wrote.
@@ -43,7 +45,7 @@ _ERRORS: dict[str, tuple[int, str]] = {
     # Account problems that retrying does not fix; the user can retry once they are resolved.
     "llm_billing": (
         503,
-        "השירות אינו זמין כרגע בשל בעיה בחשבון השימוש במודל השפה (למשל יתרה שהסתיימה). "
+        "שירות הבינה המלאכותית אינו זמין זמנית. השיחה והטיוטה לא נמחקו. "
         "יש לפנות למפעיל המערכת, ואפשר לנסות שוב לאחר שהבעיה תטופל.",
     ),
     "llm_auth": (
@@ -57,18 +59,27 @@ T = TypeVar("T", bound=BaseModel)
 
 
 def _status_error_code(error: anthropic.APIStatusError) -> str:
-    """The error code for an API error response, by the official error types (401
-    authentication, 402 billing, 403 permission, 429 rate limit or monthly spend cap).
-    The SDK does not retry 401, 402 or 403; it retries 429 as a rate limit."""
-    if error.status_code == 402 or error.type == "billing_error":
+    """The error code for an API error response, by the SDK's error classes. The SDK does
+    not retry 400, 401, 402 or 403; it retries 429, the monthly spend cap included."""
+    if isinstance(error, anthropic.PaymentRequiredError | anthropic.EnforcedSpendLimitReachedError):
+        return "llm_billing"  # waiting does not help
+    if isinstance(error, anthropic.BadRequestError) and _is_low_credit(error):
         return "llm_billing"
-    if error.status_code == 429 and error.error_code == "enforced_spend_limit_reached":
-        return "llm_billing"  # the monthly spend cap: waiting does not help
-    if error.status_code in (401, 403):
+    if isinstance(error, anthropic.AuthenticationError | anthropic.PermissionDeniedError):
         return "llm_auth"
-    if error.status_code == 429:
+    if isinstance(error, anthropic.RateLimitError):
         return "llm_rate_limited"
     return "llm_bad_response"
+
+
+def _is_low_credit(error: anthropic.BadRequestError) -> bool:
+    """An exhausted credit balance comes as a 400 invalid_request_error with no error code
+    ("Your credit balance is too low ..."), so only its message tells it apart from an
+    invalid request. The message is used for this check only, never logged or shown."""
+    body = error.body if isinstance(error.body, dict) else {}
+    details = body.get("error") if isinstance(body.get("error"), dict) else {}
+    message = details.get("message") if isinstance(details.get("message"), str) else ""
+    return "credit balance" in message.lower()
 
 
 class LLMError(Exception):
@@ -78,185 +89,133 @@ class LLMError(Exception):
         self.status_code, self.message_he = _ERRORS[code]
 
 
-@dataclass(frozen=True)
-class Tool:
-    """A deterministic function the model may call during one LLM call."""
-
-    name: str
-    description: str
-    input_model: type[BaseModel]
-    run: Callable[[Any], dict[str, Any]]
-
-
 class LLM(Protocol):
-    """What the interview needs from a model client; tests pass a fake."""
+    """What the interview and the draft services need from a model client; tests pass a fake."""
 
     def parse(
         self,
         system: str,
         messages: Sequence[ChatMessage],
         output_model: type[T],
-        tools: Sequence[Tool] = (),
+        tools: Sequence[BetaFunctionTool[Any]] = (),
     ) -> T: ...
 
 
 class AnthropicLLM:
-    def __init__(
-        self,
-        api_key: str,
-        model: str,
-        max_tokens: int = LLM_MAX_TOKENS,
-        timeout: float = LLM_TIMEOUT_SECONDS,
-    ) -> None:
+    def __init__(self, api_key: str, model: str) -> None:
         self._client = anthropic.Anthropic(
-            api_key=api_key, timeout=timeout, max_retries=LLM_MAX_RETRIES
+            api_key=api_key, timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_MAX_RETRIES
         )
         self._model = model
-        self._max_tokens = max_tokens
 
     def parse(
         self,
         system: str,
         messages: Sequence[ChatMessage],
         output_model: type[T],
-        tools: Sequence[Tool] = (),
+        tools: Sequence[BetaFunctionTool[Any]] = (),
     ) -> T:
-        """Call the model with structured output and the given tools.
+        """Call the model and return its output, validated as ``output_model``.
 
-        Tool calls are answered and the call continues. After MAX_TOOL_ROUNDS rounds the
-        model must answer without tools, so the loop always ends. Invalid output is retried
-        once; truncated output is not, since the same request would hit the same token limit.
+        Without tools this is one structured call. With tools, the SDK's tool runner runs
+        the tool calls; after MAX_TOOL_ROUNDS rounds the model must answer without tools,
+        so the run always ends. Invalid output is retried once; the SDK cannot tell
+        truncated or refused output apart from it, so those get the one retry as well.
         """
-        payload: list[dict[str, Any]] = [{"role": m.role, "content": m.content} for m in messages]
-        request: dict[str, Any] = {
+        params: dict[str, Any] = {
             "model": self._model,
-            "max_tokens": self._max_tokens,
+            "max_tokens": LLM_MAX_TOKENS,
             "system": system,
-            "output_config": {
-                "format": {
-                    "type": "json_schema",
-                    "schema": anthropic.transform_schema(output_model),
-                }
-            },
+            "messages": [message.model_dump() for message in messages],
+            "output_format": output_model,
         }
-        if tools:
-            request["tools"] = [
-                {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "input_schema": tool.input_model.model_json_schema(),
-                }
-                for tool in tools
-            ]
-        attempts = rounds = 0
-        while attempts < 2:
-            response = self._create(request, payload, output_model.__name__)
-            if response.stop_reason == "tool_use":
-                rounds += 1
-                if rounds > MAX_TOOL_ROUNDS:  # tool use was not allowed on this call
-                    logger.warning("LLM called a tool after the tool call limit")
-                    raise LLMError("llm_bad_response")
-                payload = payload + _tool_turn(response.content, tools)
-                if rounds == MAX_TOOL_ROUNDS:
-                    request["tool_choice"] = {"type": "none"}
-                continue
-            if response.stop_reason == "max_tokens":
-                logger.warning("LLM output truncated at the token limit")
-                raise LLMError("llm_bad_response")
-            if response.stop_reason == "refusal":
-                raise LLMError("llm_bad_response")
-            attempts += 1
-            text = "".join(block.text for block in response.content if block.type == "text")
+        for attempt in (1, 2):
             try:
-                return output_model.model_validate_json(text)
+                response = self._run_tools(params, tools) if tools else self._call(params)
             except ValidationError:
-                logger.warning("LLM output failed schema validation (attempt %d)", attempts)
+                logger.warning("LLM output failed schema validation (attempt %d)", attempt)
+                continue
+            except anthropic.APIConnectionError as error:  # includes timeouts
+                logger.warning("LLM connection error: %s", type(error).__name__)
+                raise LLMError("llm_unavailable") from error
+            except anthropic.APIStatusError as error:
+                # Classified by the SDK's error class, never by the provider's message,
+                # which is not logged or shown either.
+                code = _status_error_code(error)
+                log = logger.warning if code == "llm_rate_limited" else logger.error
+                name = type(error).__name__
+                log("LLM API error: %s status=%d code=%s", name, error.status_code, code)
+                raise LLMError(code) from error
+            except anthropic.APIError as error:  # unexpected responses
+                logger.error("LLM API error: %s", type(error).__name__)
+                raise LLMError("llm_bad_response") from error
+            if response.parsed_output is None:  # no answer, e.g. a refusal
+                logger.warning("LLM returned no output (stop=%s)", response.stop_reason)
+                raise LLMError("llm_bad_response")
+            return response.parsed_output
         raise LLMError("llm_bad_response")
 
-    def _create(self, request: dict[str, Any], payload: list[dict[str, Any]], output: str) -> Any:
+    def _call(self, params: dict[str, Any]) -> Any:
         started = time.perf_counter()
-        try:
-            response = self._client.messages.create(**request, messages=payload)
-        except anthropic.APIConnectionError as error:  # includes timeouts
-            logger.warning("LLM connection error: %s", type(error).__name__)
-            raise LLMError("llm_unavailable") from error
-        except anthropic.APIStatusError as error:
-            # Classified by status, error type and error code, never by the provider's
-            # message, which is not logged or shown either.
-            code = _status_error_code(error)
-            log = logger.warning if code == "llm_rate_limited" else logger.error
-            name = type(error).__name__
-            log("LLM API error: %s status=%d code=%s", name, error.status_code, code)
-            raise LLMError(code) from error
-        except anthropic.APIError as error:  # unexpected responses
-            logger.error("LLM API error: %s", type(error).__name__)
-            raise LLMError("llm_bad_response") from error
-        logger.info(
-            "LLM call output=%s stop=%s in=%s out=%s ms=%d",
-            output,
-            response.stop_reason,
-            response.usage.input_tokens,
-            response.usage.output_tokens,
-            (time.perf_counter() - started) * 1000,
-        )
+        response = self._client.messages.parse(**params)
+        _log_call(params, response, started)
         return response
 
-
-def _tool_turn(content: Sequence[Any], tools: Sequence[Tool]) -> list[dict[str, Any]]:
-    """The assistant's tool calls and the user turn with their results."""
-    by_name = {tool.name: tool for tool in tools}
-    assistant: list[dict[str, Any]] = []
-    results: list[dict[str, Any]] = []
-    for block in content:
-        if block.type == "text" and block.text:
-            assistant.append({"type": "text", "text": block.text})
-        if block.type != "tool_use":
-            continue
-        assistant.append(
-            {"type": "tool_use", "id": block.id, "name": block.name, "input": block.input}
+    def _run_tools(self, params: dict[str, Any], tools: Sequence[BetaFunctionTool[Any]]) -> Any:
+        runner = self._client.beta.messages.tool_runner(
+            **params,
+            tools=list(tools),
+            max_iterations=MAX_TOOL_ROUNDS + 1,  # a hard limit besides the forced answer
+            thread=False,  # every request carries the full history: no server-side thread
         )
-        tool = by_name.get(block.name)
-        try:
-            if tool is None:
-                raise ValueError("unknown tool")
-            result, is_error = tool.run(tool.input_model.model_validate(block.input)), False
-        except (ValidationError, ValueError):
-            result, is_error = {"error": "invalid tool call"}, True
-        # Only the tool name and the result status: the input may be personal data.
-        logger.info("Tool call: name=%s status=%s", block.name, result.get("status", "error"))
-        results.append(
-            {
-                "type": "tool_result",
-                "tool_use_id": block.id,
-                "content": json.dumps(result, ensure_ascii=False),
-                "is_error": is_error,
-            }
-        )
-    return [{"role": "assistant", "content": assistant}, {"role": "user", "content": results}]
+        started = time.perf_counter()
+        for rounds, message in enumerate(runner, start=1):
+            _log_call(params, message, started)
+            started = time.perf_counter()
+            if rounds == MAX_TOOL_ROUNDS:
+                runner.set_messages_params(lambda p: {**p, "tool_choice": {"type": "none"}})
+        return runner.until_done()
 
 
-class CourtLookupInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+def _log_call(params: dict[str, Any], response: Any, started: float) -> None:
+    logger.info(
+        "LLM call output=%s stop=%s in=%s out=%s ms=%d",
+        params["output_format"].__name__,
+        response.stop_reason,
+        response.usage.input_tokens,
+        response.usage.output_tokens,
+        (time.perf_counter() - started) * 1000,
+    )
 
-    locality: str = Field(min_length=1, max_length=100, description="A locality name in Hebrew.")
 
+@beta_tool
+def lookup_small_claims_court(
+    locality: Annotated[str, Field(min_length=1, max_length=100)],
+) -> str:
+    """Looks up a locality's judicial district(s) and the small claims courts of each one.
 
-COURT_LOOKUP = Tool(
-    name="lookup_small_claims_court",
-    description=(
-        "Looks up a locality in the Israeli Judiciary's open data and returns its judicial "
-        "district(s) and the small claims courts of each district. Status 'found': one "
-        "district; 'ambiguous': the name exists in several districts (all returned); "
-        "'not_found': possible official names in 'suggestions', if any. The data does not "
-        "assign a locality to a single court and is not a determination of jurisdiction: "
-        "the user chooses among the returned courts. Call it only after the user has chosen the "
-        "basis for the court and its locality, once for that locality. Courts with "
-        "reception_only=true hold no hearings. Use official Hebrew spelling (for example "
-        "קריית, not קרית); if a name is not found, you may retry once with a corrected spelling."
-    ),
-    input_model=CourtLookupInput,
-    run=lambda arguments: courts.lookup(arguments.locality),
-)
+    The source is the Israeli Judiciary's open data. Status 'found': one district;
+    'ambiguous': the name exists in several districts (all returned); 'not_found': possible
+    official names in 'suggestions', if any. The data does not assign a locality to a single
+    court and is not a determination of jurisdiction: the user chooses among the returned
+    courts. Call it only after the user has chosen the basis for the court and its locality,
+    once for that locality. Courts with reception_only=true hold no hearings. Use official
+    Hebrew spelling (for example קריית, not קרית); if a name is not found, you may retry once
+    with a corrected spelling.
+
+    Args:
+        locality: A locality name in Hebrew.
+    """
+    # The SDK validates the input first; an invalid call gets an error result. Logs carry
+    # only the result status: the locality may be personal data.
+    try:
+        result = courts.lookup(locality)
+    except Exception as error:  # unexpected; the model gets an error result
+        logger.error("Tool call failed: name=lookup_small_claims_court error=%s",
+                     type(error).__name__)  # fmt: skip
+        raise ToolError("The court lookup failed.") from error
+    logger.info("Tool call: name=lookup_small_claims_court status=%s", result["status"])
+    return json.dumps(result, ensure_ascii=False)
 
 
 def load_prompt(name: str, **values: str) -> str:
@@ -289,7 +248,7 @@ def run_turn(llm: LLM, request: ChatRequest) -> ChatResponse:
         logger.warning("Supplied claim amount is not supported by the conversation; ignored")
 
     system = load_prompt("interview", case_status=case_status(current, request.cap_ack_amount))
-    reply = llm.parse(system, request.messages, InterviewReply, tools=[COURT_LOOKUP])
+    reply = llm.parse(system, request.messages, InterviewReply, tools=[lookup_small_claims_court])
 
     amount, note = resolve_claim_amount(current, reply, user_messages[-1])
     if note is None and request.claim_amount is not None and amount is None:
